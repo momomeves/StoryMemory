@@ -1,0 +1,9 @@
+node_modules/
+*.sqlite*
+*.db*
+*.log
+*.zip
+.env*
+data/
+config.yaml
+*.bak
