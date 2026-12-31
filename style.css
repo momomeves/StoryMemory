@@ -70,3 +70,14 @@ dialog.sm-dialog{
   .sm-dialog .sm-meta details{flex-basis:100%}
   .sm-dialog .sm-meta select{width:100%}
 }
+.sm-dialog .sm-report:not(:empty){display:grid;gap:6px;overflow-wrap:anywhere}
+.sm-dialog .sm-report b{margin-top:5px}
+.sm-dialog .sm-danger{border-color:#b4877a}
+#chat .mes.sm-folded:not(.sm-fold-start){display:none!important}
+#chat .mes.sm-folded.sm-fold-start{display:flex!important;justify-content:center;padding:6px;min-height:0}
+#chat .mes.sm-folded > :not(.sm-unfold){display:none!important}
+#chat .mes .sm-unfold{display:block;cursor:pointer;margin:0 auto;padding:8px 14px;min-height:38px;line-height:1.35;
+  background:var(--SmartThemeBlurTintColor,#222);border:1px solid var(--SmartThemeBorderColor,#8888);
+  color:var(--SmartThemeBodyColor,#eee);border-radius:12px;font:inherit;font-size:14px}
+#chat .mes.sm-fold-start:not(.sm-folded){padding-top:52px}
+#chat .mes.sm-fold-start:not(.sm-folded) > .sm-unfold{position:absolute;inset:4px 0 auto;max-width:100%;width:fit-content}

@@ -57,9 +57,27 @@ export class MemoryDB {
     const rev=this.head.get(id)?.rev||0
     return {rev,rows:this.snapshot.all(id,rev).map(r=>JSON.parse(r.data))}
   }
-  commit(id,rev,rows) {
+  // Large resets are built from this chat's snapshot, never from a client-supplied list.
+  reset(id,rev,undo){
+    const snapshot=this.read(id)
+    if(snapshot.rev!==rev) return {error:'conflict'}
+    const rows=snapshot.rows.filter(r=>!r.deleted)
+    if(undo){
+      requireValue(!rows.length)
+      for(const row of snapshot.rows){
+        if(row.deleted&&row.clearedBy===id+'-'+rev){
+          const {deleted,clearedBy,...rest}=row
+          rows.push(rest)
+        }
+      }
+    }else{
+      for(const row of rows) Object.assign(row,{deleted:true,clearedBy:id+'-'+(rev+1)})
+    }
+    return this.commit(id,rev,rows,true)
+  }
+  commit(id,rev,rows,internal=false) {
     requireValue(validID(id) && Number.isSafeInteger(rev) && rev>=0)
-    requireValue(Array.isArray(rows) && rows.length>0 && rows.length<=256)
+    requireValue(Array.isArray(rows) && rows.length>0 && (internal||rows.length<=256))
     requireValue(new Set(rows.map(r=>r?.id)).size===rows.length)
     for(const row of rows) validate(row)
     this.db.exec('BEGIN IMMEDIATE')
@@ -99,9 +117,13 @@ export function init(router) {
       req.headers.origin!==(req.socket.encrypted?'https://':'http://')+req.headers.host)
       return res.status(403).json({error:'origin'})
     try {
-      if(req.params.action==='status') return res.json({version:'0.1.0'})
+      if(req.params.action==='status') return res.json({version:'0.2.0',bulkReset:true})
       const {id,fork,rev,rows}=req.body||{}
       if(req.params.action==='read') return res.json(database(root).read(id,fork))
+      if(['clear','restore'].includes(req.params.action)){
+        const result=database(root).reset(id,rev,req.params.action==='restore')
+        return res.status(result.error?409:200).json(result)
+      }
       if(req.params.action==='commit') {
         const result=database(root).commit(id,rev,rows)
         return res.status(result.error?409:200).json(result)

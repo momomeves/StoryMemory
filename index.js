@@ -1,4 +1,4 @@
-import {defaults,stamp,transcript,projection,rangeFor,previous,requestFor,parseDraft,accepted,material,collect} from './memory.js'
+import {defaults,stamp,transcript,projection,rangeFor,previous,requestFor,parseDraft,accepted,material,collect,archived,updateHidden,clearedRows,resetRows} from './memory.js'
 import {setup,settings,review,approve,library,node,button,isOpen,dismiss} from './interface.js'
 import {provider,permitted,queryVectors,sync} from './vectors.js'
 
@@ -8,6 +8,8 @@ const cfg=()=>({...defaults,...context().extensionSettings[KEY]})
 const warning=e=>toastr.warning(e instanceof Error?e.message:String(e),'StoryMemory')
 const notify=msg=>{if(cfg().notify) toastr.info(msg,'StoryMemory')}
 let active=false,panel,indicator,command,autoTimer,work,trace,epoch=0,moduleReady=false
+let bulkReset=false,archiveTimer,archivePass=0,saving=false,observer
+const opened=new WeakSet()
 const waiting=new Set(),handlers=[],indexStatus=new Map()
 const clear=()=>context().setExtensionPrompt(TAG,'',1,1,false,0)
 const actor=ctx=>ctx.name2||ctx.characters[ctx.characterId]?.name||''
@@ -51,7 +53,8 @@ async function read(swipe=false){
   const lines=transcript(ctx.chat,swipe)
   const data=await api('read',local)
   if(!same(local.id)||version!==epoch) throw Error('Чат сменился.')
-  return {...local,epoch:version,lines,rev:data.rev,state:projection(data.rows,lines),
+  return {...local,epoch:version,lines,rev:data.rev,state:projection(data.rows,lines),rows:data.rows,
+    undo:clearedRows(data.rows,local.id,data.rev),
     signature:signature(lines),actor:actor(ctx),config:cfg()}
 }
 const vectorPool=doc=>material(doc.state,doc.lines,doc.actor,doc.config)
@@ -74,18 +77,108 @@ async function indexChat(doc,force=false,report=()=>{}){
     if(force) throw e
   }
 }
-async function save(doc,rows){
+// Fold contiguous archived messages without removing or renumbering ST's DOM nodes.
+function paintArchive(){
+  const ctx=context(),chat=ctx.chat,enabled=active&&scope(ctx)
+  const blocks=document.querySelectorAll('#chat .mes[mesid]')
+  const groups=[]
+  for(const block of blocks){
+    block.classList.remove('sm-folded','sm-fold-start')
+    block.querySelector(':scope > .sm-unfold')?.remove()
+    const no=Number(block.getAttribute('mesid')),m=chat[no]
+    if(!enabled||!m?.storyMemoryHidden||!m.is_system) continue
+    if(groups.at(-1)?.at(-1).no!==no-1) groups.push([])
+    groups.at(-1).push({block,m,no})
+  }
+  for(const group of groups){
+    const first=group[0],expanded=group.some(item=>opened.has(item.m))
+    for(const {block} of group) block.classList.toggle('sm-folded',!expanded)
+    first.block.classList.add('sm-fold-start')
+    const label='Архив · №'+first.no+(group.length>1?'–'+group.at(-1).no:'')
+    const toggle=button(first.block,label+(expanded?' · Свернуть':' · Показать'),e=>{
+      e.stopPropagation()
+      for(const {m} of group) expanded?opened.delete(m):opened.add(m)
+      paintArchive()
+    },'sm-unfold')
+    toggle.setAttribute('aria-expanded',String(expanded))
+    first.block.prepend(toggle)
+  }
+}
+function setHidden(ctx,lines,removed){
+  const changes=updateHidden(ctx.chat,lines,removed)
+  for(const no of changes){
+    const block=document.querySelector('#chat .mes[mesid="'+no+'"]')
+    block?.setAttribute('is_system',String(!!ctx.chat[no].is_system))
+  }
+  if(changes.length) ctx.swipe?.refresh?.()
+  paintArchive()
+  return changes.length
+}
+async function applyArchive(doc,commit=false){
   guard(doc)
-  const result=await api('commit',{id:doc.id,rev:doc.rev,rows})
-  if(!same(doc.id)) return
-  trace=null
-  clear()
   const ctx=context()
-  ctx.chatMetadata[KEY]={id:doc.id,avatar:doc.avatar,rev:result.rev}
-  try{await ctx.saveMetadata()}catch{warning('База сохранена, но не удалось записать метку для ответвления. Сохраните чат.')}
-  if(!same(doc.id)) return
-  notify('Память сохранена')
-  void read().then(d=>indexChat(d)).catch(()=>{})
+  // A second device may still have an old chat in memory. Never automatically
+  // write that old transcript over a newer revision when just opening the library.
+  const pointer=ctx.chatMetadata[KEY]
+  if(!commit&&pointer?.id===doc.id&&pointer.rev<doc.rev){
+    paintArchive()
+    return
+  }
+  const removed=doc.config.recall?archived(doc.state,doc.lines,doc.config):new Set()
+  const changes=setHidden(ctx,doc.lines,removed)
+  if(commit) ctx.chatMetadata[KEY]={id:doc.id,avatar:doc.avatar,rev:doc.rev}
+  if(commit||changes){
+    try {await ctx.saveMetadata()}
+    catch {warning('Не удалось записать отметки архива в чат. Откройте память заново.')}
+  }
+}
+function refreshArchive(){
+  clearTimeout(archiveTimer)
+  const local=scope(),pass=++archivePass
+  if(!active||!moduleReady||!local||saving) return
+  if(!context().chatMetadata[KEY]&&!context().chat.some(m=>m.storyMemoryHidden)) return
+  archiveTimer=setTimeout(async()=>{
+    if(!same(local.id)||pass!==archivePass||saving) return
+    if(context().isGenerating()){refreshArchive();return}
+    try{
+      const doc=await read()
+      if(pass!==archivePass||saving) return
+      await applyArchive(doc)
+    }catch{if(same(local.id)&&pass===archivePass)notify('Не удалось сверить архив с памятью. Откройте память чата.')}
+  },300)
+}
+async function save(doc,rows,operation='commit'){
+  guard(doc)
+  if(saving||context().isGenerating()) throw Error('Дождитесь окончания генерации или сохранения.')
+  if(operation!=='commit'&&!bulkReset&&rows.length>256)
+    throw Error('Для очистки более 256 записей обновите серверный модуль StoryMemory. Ничего не изменено.')
+  saving=true
+  ++archivePass
+  try{
+    const bulk=operation!=='commit'&&bulkReset
+    const result=await api(bulk?operation:'commit',{id:doc.id,rev:doc.rev,rows:bulk?undefined:rows})
+    if(!same(doc.id)||doc.epoch!==epoch) return
+    trace=null
+    clear()
+    let updated
+    try{
+      updated=await read()
+      const stored=new Map(updated.rows.map(r=>[r.id,r]))
+      if(updated.rev!==result.rev||rows.some(r=>!stored.has(r.id)||!!stored.get(r.id).deleted!==!!r.deleted))
+        throw Error('Unexpected snapshot')
+      await applyArchive(updated,true)
+    }catch{
+      if(same(doc.id)) warning('База подтвердила запись, но проверка не завершилась. Откройте «Память чата» перед повтором.')
+      return
+    }
+    if(!same(doc.id)) return
+    if(operation==='clear') {waiting.add(doc.id);indexStatus.delete(doc.id);showStatus()}
+    if(operation==='restore') waiting.delete(doc.id)
+    const changed=rows.some(r=>updated.state.stale.has(r.id))
+    if(changed) warning('Записи сохранены. Сверьте исходные сообщения в разделе «На проверке».')
+    else notify(operation==='clear'?'Память чата очищена':operation==='restore'?'Память восстановлена':'Память сохранена')
+    void indexChat(updated).catch(()=>{})
+  }finally{saving=false}
 }
 function modelLabel(ctx){
   const chat=ctx.chatCompletionSettings
@@ -161,7 +254,9 @@ async function configure(){
     if(local&&same(local.id)){
       waiting.delete(local.id)
       indexStatus.delete(local.id)
-      void read().then(d=>indexChat(d)).catch(()=>{})
+      const doc=await read()
+      await applyArchive(doc)
+      void indexChat(doc).catch(()=>{})
     }
     showStatus()
     schedule()
@@ -182,6 +277,10 @@ async function jump(doc,id){
   if(!same(doc.id)) return
   const target=el()
   if(!target) return warning('Найдите сообщение №'+no+' в истории.')
+  if(target.classList.contains('sm-folded')){
+    opened.add(context().chat[no])
+    paintArchive()
+  }
   target.scrollIntoView({block:'center'})
   target.animate?.([{outline:'2px solid #87bf97'},{outline:'2px solid transparent'}],{duration:2000})
 }
@@ -199,8 +298,11 @@ async function openLibrary(){
     do{
       const doc=await read()
       const {state,lines,id}=doc
+      if(!saving&&!context().isGenerating()) await applyArchive(doc)
+      if(!same(id)) return
       const range=ids=>[...new Set([ids[0],ids.at(-1)])].map(key=>lines[state.pos.get(key)]?.no).join('–')
       next=await library({state,lines,people:chars(context()),range,save:rows=>save(doc,rows),
+        undoCount:doc.undo.length,resetMemory:undo=>save(doc,resetRows(doc,undo),undo?'restore':'clear'),
         trace:trace?.id===id?trace:null,status:()=>vectorLabel(id),jump:key=>jump(doc,key),
         probe:q=>{guard(doc);return lookup(doc,q)},reindex:fn=>indexChat(doc,true,fn)})
     }while(next==='again')
@@ -264,6 +366,7 @@ function switchChat(){
   clear()
   dismiss()
   showStatus()
+  refreshArchive()
   // A new branch inherits records but must build its own vector collection.
   if(active&&scope()?.fork&&cfg().vectors) void read().then(d=>indexChat(d)).catch(()=>{})
 }
@@ -302,25 +405,41 @@ export function activate(){
   install.hidden=true
   const current=panel
   moduleReady=false
-  void api('status').then(()=>{if(panel===current){moduleReady=true;showStatus()}}).catch(()=>{
+  void api('status').then(data=>{if(panel===current){moduleReady=true;bulkReset=!!data.bulkReset;showStatus();refreshArchive()}}).catch(()=>{
     if(panel!==current) return
     indicator.textContent='Модуль SQLite недоступен. Проверьте установку.'
     install.hidden=false
   })
   watch('CHAT_CHANGED',switchChat)
+  for(const key of ['MESSAGE_EDITED','MESSAGE_DELETED','MESSAGE_SWIPED','GENERATION_ENDED']) watch(key,refreshArchive)
+  watch('MORE_MESSAGES_LOADED',paintArchive)
+  const container=document.querySelector('#chat')
+  if(container){
+    observer=new MutationObserver(changes=>{
+      const {chat}=context()
+      if(changes.some(({target})=>{
+        const m=target.matches('.mes[mesid]')&&chat[Number(target.getAttribute('mesid'))]
+        return m?.storyMemoryHidden&&!m.is_system
+      })) refreshArchive()
+    })
+    observer.observe(container,{subtree:true,attributes:true,attributeFilter:['is_system']})
+  }
   for(const event of ['MESSAGE_RECEIVED','MESSAGE_SENT','MESSAGE_EDITED','MESSAGE_DELETED','MESSAGE_SWIPED','GENERATION_ENDED']) watch(event,schedule)
   document.querySelector('#send_textarea')?.addEventListener('input',schedule)
 }
-export function disable(){
+export async function disable(){
   if(!active) return
+  observer?.disconnect()
+  const ctx=context()
+  const restore=scope()&&setHidden(ctx,transcript(ctx.chat),new Set())
   active=false
   switchChat()
   document.querySelector('#send_textarea')?.removeEventListener('input',schedule)
-  const ctx=context()
   for(const [event,handler] of handlers.splice(0)) ctx.eventSource.removeListener(event,handler)
   if(command&&ctx.SlashCommandParser.commands[command.name]===command) delete ctx.SlashCommandParser.commands[command.name]
   command=null
   delete globalThis.storyMemoryRecall
   panel?.remove()
   panel=indicator=null
+  if(restore) await ctx.saveMetadata()
 }

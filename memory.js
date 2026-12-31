@@ -21,11 +21,14 @@ export function stamp(value) {
 export function transcript(chat,swipe=false){
   const count=new Map(), lines=[]
   chat.forEach((m,no)=>{
-    if(m.is_system || !m.mes?.trim() || (swipe&&no===chat.length-1)) return
+    // Keep our own archived messages available for validating the saved sources.
+    if((m.is_system && m.storyMemoryHidden!==true) || !m.mes?.trim() || (swipe&&no===chat.length-1)) return
     const base=stamp([m.name,m.is_user===true,m.send_date??null,m.swipe_id??0,m.mes])
     const nth=count.get(base)||0
     count.set(base,nth+1)
-    lines.push({no,id:stamp([base,nth]),text:m.mes,name:m.name||'?',pinned:!!(m.extra?.pinned||m.pinned)})
+    lines.push({no,id:stamp([base,nth]),text:m.mes,name:m.name||'?',
+      pinned:!!(m.extra?.pinned||m.pinned||m.extra?.tool_invocations?.length||m.storyMemoryKeep||
+        (m.storyMemoryHidden===true&&!m.is_system))})
   })
   return lines
 }
@@ -33,14 +36,17 @@ export function projection(rows,lines) {
   const pos=new Map(lines.map((l,i)=>[l.id,i]))
   const valid=r=>r.sources.every((id,i)=>pos.has(id)&&(r.type!=='episode'||!i||pos.get(id)===pos.get(r.sources[i-1])+1))
   const batches=new Map(rows.filter(r=>r.type==='episode'&&!r.deleted&&valid(r)).map(r=>[r.id,r]))
-  const live=rows.filter(r=>!r.deleted && valid(r) && (!r.batch||batches.has(r.batch)))
+  // The library shows all stored entries. Only verified sources can affect a turn.
+  const records=rows.filter(r=>!r.deleted)
+  const stale=new Set(records.filter(r=>!valid(r)||(r.batch&&!batches.has(r.batch))).map(r=>r.id))
+  const live=records.filter(r=>!stale.has(r.id))
   const enabled=r=>!r.off&&!r.past&&!batches.get(r.batch)?.off
   const ended=new Set(live.filter(r=>r.target&&r.op&&enabled(r)).map(r=>r.target))
   const active=live.filter(r=>enabled(r)&&!ended.has(r.id))
   const redacted=new Set(rows.filter(r=>r.batch&&r.deleted).map(r=>r.batch))
   const episodes=active.filter(r=>r.type==='episode').sort((a,b)=>pos.get(a.sources.at(-1))-pos.get(b.sources.at(-1)))
   const covered=new Set(episodes.flatMap(r=>r.sources))
-  return {live,active,episodes,covered,ended,pos,redacted}
+  return {records,stale,live,active,episodes,covered,ended,pos,redacted}
 }
 export function rangeFor(raw,lines,state){
   const arg=String(raw||'').trim()
@@ -109,7 +115,8 @@ export function parseDraft(answer,lines,prior,cfg) {
   try {obj=JSON.parse(answer.trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,''))}
   catch {throw Error('Анализатор вернул неверный JSON. Можно повторить запрос или отменить.')}
   if(!text(obj?.episode)||!Array.isArray(obj.facts)) throw Error('Ответ не содержит сводки и списка фактов.')
-  const episode={id:uid(),type:'episode',text:text(obj.episode),sources:lines.map(l=>l.id),time:Date.now()}
+  const episode={id:uid(),type:'episode',text:text(obj.episode),sources:lines.map(l=>l.id),
+    originalRange:[lines[0].no,lines.at(-1).no],time:Date.now()}
   const facts=obj.facts.slice(0,cfg.maxFacts).map(f=>{
     if(!text(f?.text)) throw Error('Анализатор вернул пустой факт.')
     const kind=Object.hasOwn(kinds,f.kind)?f.kind:'event'
@@ -176,6 +183,61 @@ export function archived(state,lines,cfg){
   const removed=new Set(done.slice(0,Math.max(0,done.length-cfg.keep)).filter(l=>!l.pinned).map(l=>l.id))
   removed.delete(lines.at(-1)?.id)
   return removed
+}
+
+// Match SillyTavern's /hide flag, changing only messages this extension owns.
+// The caller commits the message flags and the chat revision in one chat save.
+export function updateHidden(chat,lines,removed){
+  const hide=new Set(lines.filter(l=>removed.has(l.id)).map(l=>l.no))
+  const changed=[]
+  for(let no=0;no<chat.length;no++){
+    const m=chat[no]
+    if(m.storyMemoryHidden===true){
+      if(!m.is_system){
+        // A user explicitly unhid this message. Honour that override.
+        m.storyMemoryKeep=true
+        delete m.storyMemoryHidden
+      }else if(!hide.has(no)){
+        m.is_system=false
+        delete m.storyMemoryHidden
+      }else continue
+    }else if(hide.has(no)&&!m.is_system&&!m.storyMemoryKeep){
+      m.storyMemoryHidden=true
+      m.is_system=true
+    }else continue
+    changed.push(no)
+  }
+  return changed
+}
+
+export function rebind(state,episode,selected){
+  if(!state.stale.has(episode.id)||episode.type!=='episode'||!selected.length)
+    throw Error('Выберите сводку и диапазон для сверки.')
+  const sources=selected.map(l=>l.id)
+  if(sources.some(id=>state.covered.has(id))) throw Error('Диапазон уже занят другой сводкой.')
+  const rows=[{...episode,sources,originalRange:[selected[0].no,selected.at(-1).no]}]
+  for(const row of state.records.filter(r=>r.batch===episode.id)){
+    const updated={...row,sources:row.sources.filter(id=>sources.includes(id))}
+    // A changed source cannot silently retire an earlier fact on old evidence.
+    if(row.target&&!selected.some(l=>updated.sources.includes(l.id)&&row.quote&&l.text.includes(row.quote))){
+      delete updated.target
+      delete updated.op
+      delete updated.quote
+    }
+    rows.push(updated)
+  }
+  return rows
+}
+
+export function clearedRows(rows,id,rev){
+  if(rows.some(r=>!r.deleted)) return []
+  return rows.filter(r=>r.clearedBy===id+'-'+rev)
+}
+
+// Keep existing 0.1.0 servers usable for resets within their transaction limit.
+export function resetRows(doc,undo){
+  if(undo) return doc.undo.map(({deleted,clearedBy,...row})=>row)
+  return doc.state.records.map(row=>({...row,deleted:true,clearedBy:doc.id+'-'+(doc.rev+1)}))
 }
 export function safeText(s){
   // Extension prompts may be processed by the ST macro engine.

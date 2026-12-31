@@ -1,4 +1,4 @@
-import {kinds,modes,ops,defaults,instruction,fact,accepted,stamp} from './memory.js'
+import {kinds,modes,ops,defaults,instruction,fact,accepted,stamp,rangeFor,rebind} from './memory.js'
 import {provider} from './vectors.js'
 
 export const node=(parent,tag,txt='',cls='')=>{
@@ -142,7 +142,7 @@ export function settings(config,ctx,id,save,command='memory'){
         node(body,'small','Через 12 секунд бездействия предложит обработать новые сообщения. Отправка требует подтверждения.')
       }else node(body,'small','Введите в чате /'+command+' 1-20 для указанного диапазона или /'+command+' для сообщений после последней сводки.')
       quantity(body,'Не скрывать последних сообщений',c,'keep',0,200)
-      node(body,'small','В прямой истории останутся эти сообщения, закрепления и вся новая переписка. Архив доступен через поиск.')
+      node(body,'small','Старые обработанные сообщения свернутся в архив. Закрепления и новая переписка останутся на экране. Чтобы вернуть реплики в чат, отключите подключение воспоминаний к ответам.')
       quantity(body,'Максимум фактов за сводку',c,'maxFacts',1,8)
       quantity(body,'Бюджет памяти в токенах',c,'budget',50,8000,50)
       for(const [key,title] of [['preview','Проверять сводку перед сохранением'],['recall','Подключать воспоминания к ответам'],['last','Всегда включать последнюю сводку'],['notify','Показывать уведомления в чате'],['vectors','Использовать векторный поиск Таверны']])
@@ -262,10 +262,11 @@ export function review(draft,range,people,save){
   })
 }
 
-export function library({state,lines,people,save,jump,range,trace,analyze,status,reindex,probe}){
+export function library({state,lines,people,save,jump,range,trace,status,reindex,probe,resetMemory,undoCount}){
   return popup('Память чата',({body,footer,action,finish,error,dialog})=>{
     const peopleSet=new Set(people)
-    for(const r of state.live) for(const k of r.known||[]) peopleSet.add(k.name)
+    const records=state.records
+    for(const r of records) for(const k of r.known||[]) peopleSet.add(k.name)
     const nameList=[...peopleSet]
     let query='',filter='all',person='',limit=40
     const reset=()=>{
@@ -287,7 +288,7 @@ export function library({state,lines,people,save,jump,range,trace,analyze,status
       if(!fresh) action('Удалить',async()=>{
         const msg=row.type==='episode'?'Удалить сводку и её факты? Реплики вернутся в прямую историю.':'Удалить факт из активной памяти?'
         if(!confirm(msg)) return
-        const batch=state.live.filter(f=>f.batch===row.id)
+        const batch=records.filter(f=>f.batch===row.id)
         await save([row,...batch].map(r=>({...r,deleted:true})))
         finish('again')
       },'sm-danger sm-left')
@@ -299,6 +300,7 @@ export function library({state,lines,people,save,jump,range,trace,analyze,status
       },'sm-primary')
     }
     function report(container,res){
+      container.classList.add('sm-report')
       container.replaceChildren()
       if(!res){node(container,'small','Пока нет данных о запросе в этой вкладке.');return}
       node(container,'small',res.mode+' · ≈ '+res.tokens+' токенов · скрыто из запроса '+res.removed.size)
@@ -309,13 +311,68 @@ export function library({state,lines,people,save,jump,range,trace,analyze,status
       }
       if(!res.selected.length) node(container,'p','Подходящие записи не найдены.')
     }
+    function checkSources(episode){
+      reset()
+      dialog.querySelector('h2').textContent='Проверить сводку'
+      node(body,'p',episode.text)
+      const facts=records.filter(r=>r.batch===episode.id)
+      for(const row of facts) node(body,'small','• '+row.text)
+      node(body,'small','Исходные реплики изменились или отсутствуют в этой ветке. Укажите актуальные номера, затем сверьте текст сводки и факты. Запрос к модели не нужен.')
+      let raw=episode.originalRange?.join('-')||''
+      const preview=node(body,'details')
+      const input=field(body,raw,v=>{raw=v;show()},'Диапазон, например 1-20')
+      body.insertBefore(input,preview)
+      const show=()=>{
+        preview.replaceChildren()
+        try{
+          if(!raw.trim()) throw Error('Введите диапазон.')
+          const selected=rangeFor(raw,lines,state)
+          node(preview,'summary','Показать реплики · '+selected.length)
+          for(const l of selected) node(preview,'p','№'+l.no+' · '+l.name+' — '+l.text)
+        }catch(e){node(preview,'summary',e.message)}
+      }
+      show()
+      node(body,'small','После подтверждения сводка и связанные факты снова смогут участвовать в ответах. Изменения старых фактов без подтверждающей цитаты будут отвязаны.')
+      button(footer,'Назад',draw)
+      action('Привязать к репликам',async()=>{
+        if(!raw.trim()) throw Error('Укажите диапазон.')
+        const selected=rangeFor(raw,lines,state)
+        if(!confirm('Сводка и факты соответствуют сообщениям №'+selected[0].no+'–'+selected.at(-1).no+'?')) return
+        await save(rebind(state,episode,selected))
+        finish('again')
+      },'sm-primary')
+    }
+    function confirmReset(undo){
+      reset()
+      dialog.querySelector('h2').textContent=undo?'Вернуть память?':'Очистить память чата?'
+      if(undo) node(body,'p','Будет восстановлено записей — '+undoCount+'. Обработанные сообщения снова свернутся согласно настройкам.')
+      else{
+        const episodes=records.filter(r=>r.type==='episode').length
+        const manual=records.filter(r=>r.type==='fact'&&!r.batch).length
+        node(body,'b','Сводок — '+episodes+' · фактов — '+(records.length-episodes)+', из них ручных — '+manual)
+        node(body,'p','Из памяти текущего чата исчезнут все записи, включая закреплённые, отключённые и требующие проверки. Реплики из архива вернутся в переписку.')
+        node(body,'small','Другие чаты и ветки сохранятся. Вы сможете отменить очистку до следующего изменения памяти. История версий останется в локальной базе.')
+      }
+      button(footer,'Отмена',draw)
+      action(undo?'Восстановить':'Да, очистить всё',async()=>{
+        await resetMemory(undo)
+        finish('again')
+      },undo?'sm-primary':'sm-danger')
+    }
     function draw(){
       reset()
       dialog.querySelector('h2').textContent='Память чата'
-      node(body,'small','Обработано '+state.covered.size+' из '+lines.length+' · сводок '+state.episodes.length+' · '+status())
+      node(body,'small','Обработано '+state.covered.size+' из '+lines.length+' · сводок '+records.filter(r=>r.type==='episode').length+' · '+status())
+      if(undoCount) button(body,'Отменить очистку · '+undoCount,()=>confirmReset(true))
+      if(state.stale.size){
+        const warning=node(body,'div','','sm-change')
+        node(warning,'b','На проверке · '+state.stale.size)
+        node(warning,'small','Изменились исходные сообщения. Эти записи сохранены и пока не участвуют в ответах.')
+        button(warning,'Показать записи',()=>{filter='stale';person=query='';draw()})
+      }
       const search=node(body,'div','','sm-tools')
       field(search,query,v=>{query=v;limit=40;render()},'Поиск по памяти')
-      choose(search,{all:'Все записи',fact:'Факты',episode:'Сводки',pin:'Закреплённые',past:'В прошлом',off:'Отключённые'},filter,v=>{filter=v;limit=40;render()},'Фильтр записей')
+      choose(search,{all:'Все записи',fact:'Факты',episode:'Сводки',stale:'На проверке',pin:'Закреплённые',past:'В прошлом',off:'Отключённые'},filter,v=>{filter=v;limit=40;render()},'Фильтр записей')
       const who=node(body,'label','Чьи знания показать')
       choose(who,Object.fromEntries([['','Все персонажи'],...nameList.map(n=>[n,n])]),person,v=>{person=v;render()})
       const last=details(body,'Что попало в последний запрос')
@@ -334,28 +391,33 @@ export function library({state,lines,people,save,jump,range,trace,analyze,status
       },'',actions)
       node(searchTest,'small','Без генерации ответа. Если вы разрешили внешний поиск, текст отправится выбранному сервису.')
       const box=node(body,'div','','sm-grid')
+      if(records.length) button(body,'Очистить всю память чата',()=>confirmReset(false),'sm-danger')
       function render(){
         box.replaceChildren()
-        const records=state.live.filter(r=>{
+        const filtered=records.filter(r=>{
           if(person&&r.known&&!r.known.some(k=>k.name===person&&!['unknown','not_known'].includes(k.mode))) return false
           if(query&&![r.text,r.property,r.subject,kinds[r.kind]].join(' ').toLowerCase().includes(query.toLowerCase())) return false
           const past=r.past||state.ended.has(r.id)
+          if(filter==='stale') return state.stale.has(r.id)
           return filter==='past'?past:filter==='off'?r.off:filter==='pin'?r.pin:filter==='all'||r.type===filter
         }).sort((a,b)=>Number(!!b.pin)-Number(!!a.pin)||b.time-a.time)
-        if(!records.length) node(box,'p',state.live.length?'Нет совпадений.':'Здесь появятся сводки и факты. Начните с /memory или добавьте факт вручную.','sm-empty')
-        for(const row of records.slice(0,limit)){
+        if(!filtered.length) node(box,'p',records.length?'Нет совпадений.':'Здесь появятся сводки и факты. Начните с /memory или добавьте факт вручную.','sm-empty')
+        for(const row of filtered.slice(0,limit)){
           const card=node(box,'section','','sm-fact')
           const past=row.past||state.ended.has(row.id)
           const markers=[row.pin?'Закреплено':'',row.off?'Отключено':'',past?'В прошлом':'',row.type==='episode'?'Сводка':kinds[row.kind],row.subject,row.property].filter(Boolean)
+          if(state.stale.has(row.id)) markers.unshift('На проверке')
           node(card,'b',markers.join(' · '))
           node(card,'p',row.text)
           if(row.known) node(card,'small',row.known.map(k=>k.name+' — '+modes[k.mode].toLowerCase()).join(', ')||'Никто не знает')
           const controls=node(card,'div','','sm-row')
           button(controls,'Изменить',()=>edit(row))
           const sources=row.sources.length?row.sources:state.episodes.find(e=>e.id===row.batch)?.sources
-          if(sources?.length) button(controls,'№'+range(sources),()=>{finish(null);void jump(sources[0])},'sm-link')
+          if(state.stale.has(row.id)){
+            if(row.type==='episode') button(controls,'Проверить',()=>checkSources(row),'sm-link')
+          }else if(sources?.length) button(controls,'№'+range(sources),()=>{finish(null);void jump(sources[0])},'sm-link')
         }
-        if(records.length>limit) button(box,'Показать ещё',()=>{limit+=40;render()})
+        if(filtered.length>limit) button(box,'Показать ещё',()=>{limit+=40;render()})
       }
       render()
       button(footer,'+ Факт',()=>edit(fact(),true),'sm-left')
