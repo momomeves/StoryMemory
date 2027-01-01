@@ -71,15 +71,34 @@ dialog.sm-dialog{
   .sm-dialog .sm-meta select{width:100%}
 }
 .sm-dialog .sm-report:not(:empty){display:grid;gap:6px;overflow-wrap:anywhere}
-.sm-dialog .sm-tabs{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.sm-dialog .sm-tabs{display:grid;grid-template-columns:auto 1fr auto;gap:6px}
 .sm-dialog .sm-tabs button{width:100%;padding:8px 4px}
 .sm-dialog .sm-report b{margin-top:5px}
 .sm-dialog .sm-danger{border-color:#b4877a}
 #chat .mes.sm-folded:not(.sm-fold-start){display:none!important}
 #chat .mes.sm-folded.sm-fold-start{display:flex!important;justify-content:center;padding:6px;min-height:0}
 #chat .mes.sm-folded > :not(.sm-unfold){display:none!important}
-#chat .mes .sm-unfold{display:block;cursor:pointer;margin:0 auto;padding:8px 14px;min-height:38px;line-height:1.35;
+#chat .mes .sm-unfold{display:flex;align-items:stretch;width:min(100%,520px);margin:0 auto;
   background:var(--SmartThemeBlurTintColor,#222);border:1px solid var(--SmartThemeBorderColor,#8888);
-  color:var(--SmartThemeBodyColor,#eee);border-radius:12px;font:inherit;font-size:14px}
-#chat .mes.sm-fold-start:not(.sm-folded){padding-top:52px}
-#chat .mes.sm-fold-start:not(.sm-folded) > .sm-unfold{position:absolute;inset:4px 0 auto;max-width:100%;width:fit-content}
+  color:var(--SmartThemeBodyColor,#eee);border-radius:12px;overflow:hidden;font:inherit;font-size:14px}
+#chat .mes .sm-unfold button{color:inherit;background:transparent;cursor:pointer;min-height:44px;margin:0;
+  display:flex;align-items:center;gap:8px;font:inherit;text-align:left;border:0;padding:7px 10px}
+#chat .mes .sm-unfold .sm-expand{flex:1;min-width:0}
+#chat .mes .sm-unfold .sm-read{border-inline-start:1px solid var(--SmartThemeBorderColor,#8888);min-width:44px;justify-content:center}
+#chat .mes .sm-unfold button:hover{background:#8882}
+#chat .sm-range{margin-left:auto;white-space:nowrap;opacity:.82;font-size:.93em}
+#chat .sm-chapter{min-width:0;white-space:normal;overflow-wrap:anywhere;line-height:1.35}
+#chat .mes.sm-fold-start:not(.sm-folded){position:relative;padding-top:60px!important}
+#chat .mes.sm-fold-start:not(.sm-folded) > .sm-unfold{position:absolute;inset:5px 0 auto;z-index:1}
+#chat .mes:not(.sm-folded) .sm-chapter{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sm-dialog .sm-tabs button{font-size:clamp(12px,3.55vw,15px);padding:7px 3px}
+.sm-dialog .sm-source-list{display:flex;align-items:center;gap:3px;flex-wrap:wrap}
+.sm-dialog .sm-source-list button{min-height:34px;padding:3px 6px}
+.sm-dialog .sm-menu button{width:100%;text-align:left}
+.sm-dialog .sm-menu{gap:7px}
+.sm-dialog .sm-tabs{gap:5px}
+.sm-dialog .sm-tabs button{white-space:nowrap}
+@media(max-width:365px){
+  .sm-dialog .sm-tabs button{font-size:12px;padding-inline:2px;letter-spacing:-.2px}
+}
+#extensionsMenu .sm-wand{font:inherit;color:inherit;background:transparent;border:0;width:100%;cursor:pointer}

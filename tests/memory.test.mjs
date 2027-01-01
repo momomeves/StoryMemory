@@ -39,7 +39,7 @@ test('only an explicitly accepted change with a real citation retires a fact',()
   const bad=changes()
   bad.facts[0].quote='не было такого'
   assert.equal(parseDraft(JSON.stringify(bad),next,prior,cfg).facts[0].proposal,undefined)
-  const draft=parseDraft(JSON.stringify(changes()),next,prior,cfg)
+  const draft=parseDraft(JSON.stringify(changes()),next,prior,{...cfg,preselect:false})
   assert.equal(projection([...rows,...accepted(draft)],lines).ended.size,0)
   draft.facts[0].proposal.accept=true
   const saved=[...rows,...accepted(draft)]

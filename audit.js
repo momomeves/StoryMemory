@@ -1,3 +1,4 @@
+import {combineSources} from './episodes.js'
 import {fact,inherit,kinds,modes,safeText,stamp} from './memory.js'
 import {clean,key,isPerson,combine,directory,normalPerson,proposals,linkFact} from './people.js'
 
@@ -131,13 +132,20 @@ export function parseAudit(answer,plan,page){
         subject:target?.subject||clean(c.subject).slice(0,160),property:target?.property||clean(c.property).slice(0,160),
         known:target?.known??null,sources:at?[at]:[],since:at}
       if(op==='reveal'||(op==='add'&&c.known!=null)) row.known=readKnown(c.known)
+      if(op==='add') delete row.since
       if(row.kind==='secret'&&!row.known) row.known=[]
       if(target){
         inherit(row,target,at||target.since||target.sources[0])
         Object.assign(row,{target:target.id,op,quote})
+        if(op==='reveal'||op==='refine'){
+          row.evidence=at
+          row.sources=op==='reveal'?target.sources:combineSources([target,row],plan.lines)
+          row.since=target.since
+        }
         if(other){
           row.also=[other.id]
-          row.sources=[...new Set([...target.sources,...other.sources])]
+          row.sources=combineSources([target,other],plan.lines)
+          row.since=plan.lines.find(l=>l.id===target.since||l.id===other.since)?.id
           row.pin=!!(target.pin||other.pin)
         }
       }

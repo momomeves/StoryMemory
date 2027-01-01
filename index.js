@@ -1,7 +1,8 @@
+import {episodeMap,archiveGroups,titleOf} from './episodes.js'
 import {planAudit,parseAudit,prepareAudit,undoAudit} from './audit.js'
 import {exclusions} from './people.js'
 import {originalPrompt,defaults,stamp,transcript,projection,rangeFor,previous,requestFor,parseDraft,accepted,material,collect,archived,updateHidden,clearedRows,resetRows} from './memory.js'
-import {auditReview,approveAudit,setup,settings,review,approve,library,node,button,isOpen,dismiss} from './interface.js'
+import {quickMenu,auditReview,approveAudit,setup,settings,review,approve,library,node,button,isOpen,dismiss} from './interface.js'
 import {provider,permitted,queryVectors,sync} from './vectors.js'
 
 const context=()=>SillyTavern.getContext()
@@ -15,7 +16,8 @@ const warning=e=>toastr.warning(e instanceof Error?e.message:String(e),'StoryMem
 const notify=msg=>{if(cfg().notify) toastr.info(msg,'StoryMemory')}
 let active=false,panel,indicator,command,autoTimer,work,trace,epoch=0,moduleReady=false
 let bulkReset=false,archiveTimer,archivePass=0,saving=false,observer
-const opened=new WeakSet()
+const opened=new Set()
+let chapters=new Map(),archiveId,wand,shortcut,menuObserver
 const waiting=new Set(),handlers=[],indexStatus=new Map()
 const clear=()=>context().setExtensionPrompt(TAG,'',1,1,false,0)
 const actor=ctx=>ctx.name2||ctx.characters[ctx.characterId]?.name||''
@@ -83,31 +85,58 @@ async function indexChat(doc,force=false,report=()=>{}){
     if(force) throw e
   }
 }
-// Fold contiguous archived messages without removing or renumbering ST's DOM nodes.
+// The archive is a presentation layer. Opening it never toggles is_system.
 function paintArchive(){
-  const ctx=context(),chat=ctx.chat,enabled=active&&scope(ctx)
-  const blocks=document.querySelectorAll('#chat .mes[mesid]')
-  const groups=[]
-  for(const block of blocks){
+  const ctx=context(),enabled=active&&archiveId&&scope(ctx)?.id===archiveId
+  const items=[]
+  for(const block of document.querySelectorAll('#chat .mes[mesid]')){
     block.classList.remove('sm-folded','sm-fold-start')
     block.querySelector(':scope > .sm-unfold')?.remove()
-    const no=Number(block.getAttribute('mesid')),m=chat[no]
-    if(!enabled||!m?.storyMemoryHidden||!m.is_system) continue
-    if(groups.at(-1)?.at(-1).no!==no-1) groups.push([])
-    groups.at(-1).push({block,m,no})
+    const no=Number(block.getAttribute('mesid')),m=ctx.chat[no]
+    if(enabled&&m?.storyMemoryHidden&&m.is_system) items.push({block,no})
   }
-  for(const group of groups){
-    const first=group[0],expanded=group.some(item=>opened.has(item.m))
+  const firstHidden=new Map()
+  if(enabled) for(const [no,ep] of chapters){
+    if(ctx.chat[no]?.storyMemoryHidden&&ctx.chat[no]?.is_system&&!firstHidden.has(ep.id)) firstHidden.set(ep.id,no)
+  }
+  for(const {ep,items:group} of archiveGroups(chapters,items)){
+    const first=group[0],expanded=opened.has(ep.id)
     for(const {block} of group) block.classList.toggle('sm-folded',!expanded)
     first.block.classList.add('sm-fold-start')
-    const label='Архив · №'+first.no+(group.length>1?'–'+group.at(-1).no:'')
-    const toggle=button(first.block,label+(expanded?' · Свернуть':' · Показать'),e=>{
+    const bar=node(null,'div','','sm-unfold')
+    const title=titleOf(ep.title)||'Архив'
+    const start=firstHidden.get(ep.id)??first.no
+    const range='№'+start+(start!==group.at(-1).no?'–'+group.at(-1).no:'')
+    const toggle=button(bar,'',async e=>{
       e.stopPropagation()
-      for(const {m} of group) expanded?opened.delete(m):opened.add(m)
+      const top=bar.getBoundingClientRect().top
+      if(!expanded&&first.no>start){
+        const pass=epoch
+        try{
+          await ctx.executeSlashCommandsWithOptions('/chat-render '+String(first.no-start))
+        }catch{warning('Нажмите «Показать ещё сообщения», чтобы загрузить начало эпизода.')}
+        if(!active||pass!==epoch||!same(archiveId)) return
+      }
+      if(expanded) opened.delete(ep.id)
+      else opened.add(ep.id)
       paintArchive()
-    },'sm-unfold')
+      const replacement=document.querySelector('#chat .mes[mesid="'+start+'"] > .sm-unfold')||first.block.querySelector('.sm-unfold')
+      const chat=document.querySelector('#chat')
+      if(replacement&&chat) chat.scrollTop+=replacement.getBoundingClientRect().top-top
+    },'sm-expand')
+    node(toggle,'span',expanded?'▾':'▸')
+    node(toggle,'span',title,'sm-chapter')
+    node(toggle,'span',range,'sm-range')
     toggle.setAttribute('aria-expanded',String(expanded))
-    first.block.prepend(toggle)
+    toggle.setAttribute('aria-label',(expanded?'Свернуть ':'Показать ')+title+' · '+range)
+    const info=button(bar,'',e=>{
+      e.stopPropagation()
+      void openLibrary('episode',ep.id)
+    },'sm-read')
+    node(info,'i','','fa-solid fa-file-lines')
+    info.title='Сводка и факты · '+title
+    info.setAttribute('aria-label',info.title)
+    first.block.prepend(bar)
   }
 }
 function setHidden(ctx,lines,removed){
@@ -125,6 +154,8 @@ async function applyArchive(doc,commit=false){
   const ctx=context()
   // A second device may still have an old chat in memory. Never automatically
   // write that old transcript over a newer revision when just opening the library.
+  chapters=episodeMap(doc.state,doc.lines)
+  archiveId=doc.id
   const pointer=ctx.chatMetadata[KEY]
   if(!commit&&pointer?.id===doc.id&&pointer.rev<doc.rev){
     paintArchive()
@@ -237,7 +268,7 @@ async function digest(arg='',automatic=false) {
         retry=true
         continue
       }
-      if(!c.preview&&!draft.people.length&&!draft.facts.some(f=>f.proposal)){
+      if(!c.preview&&!draft.people.length&&!draft.facts.some(f=>f.proposal||f.invalidChange)){
         await save(doc,accepted(draft));waiting.delete(id);break
       }
       const result=await review(draft,range+' · ≈ '+estimate.toLocaleString('ru-RU')+' входных токенов',[...new Set([...chars(ctx),...state.dir.visible.map(p=>p.subject)])],rows=>save(doc,rows))
@@ -285,7 +316,7 @@ async function audit(doc){
 }
 async function configure(){
   const local=scope()
-  await settings(cfg(),context(),local?.id,async value=>{
+  const result=await settings(cfg(),context(),local?.id,async value=>{
     const ctx=context()
     ctx.extensionSettings[KEY]=value
     ctx.saveSettingsDebounced()
@@ -301,6 +332,7 @@ async function configure(){
     showStatus()
     schedule()
   },command?.name)
+  if(result==='again'||result==='profiles') return openLibrary(result)
 }
 async function lookup(doc,query){
   const pool=vectorPool(doc)
@@ -313,12 +345,17 @@ async function jump(doc,id){
   const no=transcript(context().chat).find(l=>l.id===id)?.no
   if(no==null) return warning('Сообщение изменилось.')
   const el=()=>document.querySelector('#chat .mes[mesid="'+no+'"]')
-  if(!el()) await context().executeSlashCommandsWithOptions('/chat-render '+String(context().chat.length-no+1))
+  if(!el()){
+    const top=Number(document.querySelector('#chat .mes[mesid]')?.getAttribute('mesid'))||context().chat.length
+    try{await context().executeSlashCommandsWithOptions('/chat-render '+String(Math.max(1,top-no)))}
+    catch{return warning('Не удалось загрузить сообщение №'+no+'.')}
+  }
   if(!same(doc.id)) return
   const target=el()
   if(!target) return warning('Найдите сообщение №'+no+' в истории.')
-  if(target.classList.contains('sm-folded')){
-    opened.add(context().chat[no])
+  const ep=chapters.get(no)
+  if(ep&&context().chat[no]?.storyMemoryHidden){
+    opened.add(ep.id)
     paintArchive()
   }
   target.scrollIntoView({block:'center'})
@@ -331,10 +368,10 @@ function vectorLabel(id){
   if(!permitted(source,cfg(),id)) return 'ожидается согласие на векторы'
   return indexStatus.get(id)||'Vector Storage · '+source.label
 }
-async function openLibrary(){
+async function openLibrary(start='again',episodeId){
   if(work||isOpen()) return
   try{
-    let next
+    let next=start
     do{
       const doc=await read()
       const {state,lines,id}=doc
@@ -342,7 +379,7 @@ async function openLibrary(){
       if(!same(id)) return
       const range=ids=>[...new Set([ids[0],ids.at(-1)])].map(key=>lines[state.pos.get(key)]?.no).join('–')
       const rollback=undoAudit(doc)
-      next=await library({state,lines,showPeople:next==='profiles',undoRevision:rollback.length?()=>save(doc,rollback):null,people:chars(context()),range,save:rows=>save(doc,rows),
+      next=await library({state,lines,episodeId:next==='episode'?episodeId:null,showPeople:next==='profiles',undoRevision:rollback.length?()=>save(doc,rollback):null,people:chars(context()),range,save:rows=>save(doc,rows),
         undoCount:doc.undo.length,resetMemory:undo=>save(doc,resetRows(doc,undo),undo?'restore':'clear'),
         trace:trace?.id===id?trace:null,status:()=>vectorLabel(id),jump:key=>jump(doc,key),
         probe:q=>{guard(doc);return lookup(doc,q)},reindex:fn=>indexChat(doc,true,fn)})
@@ -403,6 +440,10 @@ function showStatus(){
 }
 function switchChat(){
   epoch++
+  opened.clear()
+  chapters.clear()
+  archiveId=null
+  paintArchive()
   clearTimeout(autoTimer)
   trace=null
   clear()
@@ -416,8 +457,32 @@ function watch(key,fn){
   const ctx=context(),event=ctx.eventTypes[key]
   if(event){ctx.eventSource.on(event,fn);handlers.push([event,fn])}
 }
+async function openQuick(){
+  if(work||isOpen()) return
+  const go=await quickMenu()
+  if(!active||!go) return
+  if(go==='settings') return configure()
+  if(go==='digest') return digest()
+  if(go==='audit'){
+    try{await audit(await read())}catch(e){warning(e)}
+    return
+  }
+  return openLibrary(go)
+}
+function attachWand(){
+  const menu=document.querySelector('#extensionsMenu')
+  if(!menu||!active||wand?.isConnected) return
+  menuObserver?.disconnect()
+  wand=button(menu,'',openQuick,'list-group-item flex-container flexGap5 interactable sm-wand')
+  node(wand,'i','','fa-solid fa-book-open extensionsMenuExtensionButton')
+  node(wand,'span','StoryMemory')
+}
 function register(){
   const ctx=context(),parser=ctx.SlashCommandParser
+  if(!parser.commands.sm){
+    shortcut=ctx.SlashCommand.fromProps({name:'sm',callback:async()=>{await openLibrary();return ''},helpString:'Открыть память текущего чата.'})
+    parser.addCommandObject(shortcut)
+  }
   const name=parser.commands.memory?'storymemory':'memory'
   if(parser.commands[name]){warning('Команда уже занята. Используйте кнопку «Сводка».');return}
   command=ctx.SlashCommand.fromProps({name,callback:(_args,value)=>digest(String(value??'')),
@@ -442,7 +507,12 @@ export function activate(){
   button(buttons,'Настройки',configure,'menu_button')
   const help=node(content,'small')
   register()
-  help.textContent='Диапазон — /'+(command?.name||'memory')+' 1-15. Без номеров — новые сообщения.'
+  attachWand()
+  if(!wand){
+    menuObserver=new MutationObserver(attachWand)
+    menuObserver.observe(document.body,{childList:true})
+  }
+  help.textContent=(shortcut?'Память чата — /sm. ':'')+'Диапазон — /'+(command?.name||'memory')+' 1-15. Без номеров — новые сообщения.'
   const install=button(content,'Установить модуль SQLite',setup,'menu_button')
   install.hidden=true
   const current=panel
@@ -479,7 +549,10 @@ export async function disable(){
   document.querySelector('#send_textarea')?.removeEventListener('input',schedule)
   for(const [event,handler] of handlers.splice(0)) ctx.eventSource.removeListener(event,handler)
   if(command&&ctx.SlashCommandParser.commands[command.name]===command) delete ctx.SlashCommandParser.commands[command.name]
-  command=null
+  if(shortcut&&ctx.SlashCommandParser.commands.sm===shortcut) delete ctx.SlashCommandParser.commands.sm
+  menuObserver?.disconnect()
+  wand?.remove()
+  wand=shortcut=command=null
   delete globalThis.storyMemoryRecall
   panel?.remove()
   panel=indicator=null

@@ -1,3 +1,4 @@
+import {sourceIds,titleOf} from './episodes.js'
 import {kinds,modes,ops,defaults,instruction,fact,accepted,stamp,rangeFor,rebind} from './memory.js'
 import {isPerson,normalPerson,names,key,combine,linkFact} from './people.js'
 import {actions as auditActions,protectedRow} from './audit.js'
@@ -132,11 +133,55 @@ export function setup(){
     button(footer,'Закрыть',()=>finish(null))
   })
 }
+export function quickMenu(){
+  return popup('StoryMemory',({body,finish})=>{
+    body.classList.add('sm-menu')
+    for(const [key,label] of [['again','Память чата'],['profiles','Персонажи'],['digest','Создать сводку'],['audit','Обновить факты'],['settings','Настройки']])
+      button(body,label,()=>finish(key))
+  })
+}
+function titleField(body,episode){
+  const host=node(body,'label','Название эпизода · до 10 слов')
+  const el=field(host,episode.title,v=>episode.title=v,'Название эпизода')
+  el.onblur=()=>el.value=episode.title=titleOf(el.value)
+}
+function sourceEditor(card,row,lines){
+  let pending=null
+  const numbers=new Map(lines.map(l=>[l.id,l.no]))
+  const ids=row.sources.map(id=>numbers.get(id)).filter(n=>n!=null)
+  const block=details(card,'Источники · '+(ids.map(n=>'№'+n).join(', ')||'не указаны'))
+  const input=field(block,ids.join(', '),v=>{pending=v;preview()},'Номера, например 15, 18, 23–25')
+  input.maxLength=4000
+  const box=node(block,'div','','sm-grid')
+  const preview=()=>{
+    box.replaceChildren()
+    try{
+      const chosen=new Set(sourceIds(input.value,lines))
+      const label=lines.filter(l=>chosen.has(l.id)).map(l=>'№'+l.no).join(', ')
+      block.querySelector('summary').textContent='Источники · '+(label||'не указаны')
+      for(const l of lines) if(chosen.has(l.id)) node(box,'small','№'+l.no+' · '+l.name+' — '+l.text)
+    }catch(e){node(box,'small',e.message)}
+  }
+  block.ontoggle=()=>{if(block.open)preview()}
+  return ()=>{
+    if(pending===null) return
+    row.sources=sourceIds(pending,lines)
+    if(row.since&&!row.sources.includes(row.since)) delete row.since
+  }
+}
 export function settings(config,ctx,id,save,command='memory'){
   const c={...config,consents:{...config.consents}}, p=provider(ctx)
+  const initial=JSON.stringify(c)
   return popup('Сюжетная память',({body,footer,actions,finish})=>{
     const draw=()=>{
       body.replaceChildren()
+      if(id){
+        const tabs=node(body,'div','','sm-tabs')
+        const go=tab=>{if(JSON.stringify(c)===initial||confirm('Выйти без сохранения настроек?')) finish(tab)}
+        button(tabs,'Записи',()=>go('again'))
+        button(tabs,'Персонажи',()=>go('profiles'))
+        button(tabs,'Настройки',()=>{},'sm-primary')
+      }
       const mode=node(body,'label','Режим создания сводок')
       choose(mode,{manual:'Вручную',auto:'Автоматически'},c.mode,value=>{c.mode=value;draw()})
       if(c.mode==='auto'){
@@ -147,13 +192,17 @@ export function settings(config,ctx,id,save,command='memory'){
       node(body,'small','Старые обработанные сообщения свернутся в архив. Закрепления и новая переписка останутся на экране. Чтобы вернуть реплики в чат, отключите подключение воспоминаний к ответам.')
       quantity(body,'Максимум фактов за сводку',c,'maxFacts',1,8)
       quantity(body,'Бюджет памяти в токенах',c,'budget',50,8000,50)
-      for(const [key,title] of [['preview','Проверять сводку перед сохранением'],['detect','Выявлять новых персонажей при создании сводки'],['checkBooks','Учитывать карточку, персону и лорбуки'],['recall','Подключать воспоминания к ответам'],['last','Всегда включать последнюю сводку'],['notify','Показывать уведомления в чате'],['vectors','Использовать векторный поиск Таверны']])
+      for(const [key,title] of [['preview','Проверять сводку перед сохранением'],['preselect','Заранее отмечать замены фактов в сводке'],['detect','Выявлять новых персонажей при создании сводки'],['checkBooks','Учитывать карточку, персону и лорбуки'],['recall','Подключать воспоминания к ответам'],['last','Всегда включать последнюю сводку'],['notify','Показывать уведомления в чате'],['vectors','Использовать векторный поиск Таверны']])
         check(body,title,c[key],value=>{c[key]=value})
       node(body,'small','Отправка переписки анализатору требует подтверждения и может быть платной. Замены старых фактов всегда требуют проверки.')
       const prompt=details(body,'Промт создания сводки')
       field(prompt,c.prompt,v=>{c.prompt=v},'Инструкция для анализатора',6)
       node(prompt,'small','Схема ответа и правила ссылок на реплики добавляются автоматически.')
       button(prompt,'Восстановить промт',()=>{c.prompt=instruction;prompt.querySelector('textarea').value=instruction})
+      const titles=details(body,'Промт названия эпизода')
+      const title=field(titles,c.titlePrompt,v=>{c.titlePrompt=v},'Как называть эпизоды',3)
+      node(titles,'small','До 10 слов. Название создаётся вместе со сводкой. Его можно изменить вручную.')
+      button(titles,'Восстановить промт',()=>{title.value=c.titlePrompt=defaults.titlePrompt})
       const audit=details(body,'Промт обновления фактов')
       const custom=field(audit,c.auditPrompt,v=>{c.auditPrompt=v},'Инструкция для ревизии',6)
       button(audit,'Восстановить промт',()=>{custom.value=c.auditPrompt=defaults.auditPrompt})
@@ -170,7 +219,7 @@ export function settings(config,ctx,id,save,command='memory'){
     }
     draw()
     actions(async()=>{
-      if(!c.prompt.trim()||!c.auditPrompt.trim()) throw Error('Заполните промт или восстановите стандартный.')
+      if(!c.prompt.trim()||!c.auditPrompt.trim()||!c.titlePrompt.trim()) throw Error('Заполните промт или восстановите стандартный.')
       await save(c)
       finish(true)
     })
@@ -190,11 +239,11 @@ export function approve({range,estimate,prior,model,retry,automatic}){
     button(footer,retry?'Перегенерировать':'Создать сводку',()=>finish(true),'sm-primary')
   })
 }
-function factEditor(host,r,people,remove) {
+function factEditor(host,r,people,lines,remove) {
   const card=node(host,'section','','sm-fact')
   const top=node(card,'div','','sm-row')
-  const reset=()=>{if(r.proposal){r.proposal.accept=false;card.querySelector('.sm-change input').checked=false}}
-  field(top,r.text,v=>{r.text=v;reset()},'Текст факта',3)
+  const knowledgeChanged=()=>{if(r.proposal) r.explicitKnowledge=true}
+  field(top,r.text,v=>{r.text=v},'Текст факта',3)
   if(remove) button(top,'×',()=>{remove();card.remove()},'sm-x').setAttribute('aria-label','Удалить факт')
   const meta=node(card,'div','','sm-meta')
   const knows=details(meta,'')
@@ -204,7 +253,7 @@ function factEditor(host,r,people,remove) {
     list.replaceChildren()
     const visible=r.known?.filter(k=>!['not_known','unknown'].includes(k.mode)).map(k=>k.name)
     knows.querySelector('summary').textContent=r.known?'Знают · '+(visible.join(', ')||'никто'):'Без ограничения знаний'
-    check(list,'Без ограничения знаний',!r.known,v=>{r.known=v?null:[];reset();render()})
+    check(list,'Без ограничения знаний',!r.known,v=>{r.known=v?null:[];knowledgeChanged();render()})
     if(!r.known) return
     for(const name of nameSet) {
       const row=node(list,'label',name)
@@ -212,7 +261,7 @@ function factEditor(host,r,people,remove) {
       choose(row,modes,person?.mode||'unknown',mode=>{
         r.known=r.known.filter(k=>k.name!==name)
         r.known.push({name,mode})
-        reset();render()
+        knowledgeChanged();render()
       },'Знания · '+name)
     }
     const adding=node(list,'div','','sm-row')
@@ -225,22 +274,23 @@ function factEditor(host,r,people,remove) {
   const type=choose(meta,kinds,r.kind,v=>{
     r.kind=v
     if(v==='secret'&&!r.known){r.known=[];render()}
-    reset()
   },'Тип факта')
   meta.prepend(type)
   render()
   const props=details(card,'О ком и какое свойство')
-  field(props,r.subject,v=>{r.subject=v;reset()},'О ком или о чём')
-  field(props,r.property,v=>{r.property=v;reset()},'Например, рост или место работы')
+  field(props,r.subject,v=>{r.subject=v},'О ком или о чём')
+  field(props,r.property,v=>{r.property=v},'Например, рост или место работы')
+  if(r.invalidChange) node(card,'small','Замена без подтверждающей цитаты или прежней записи. Этот факт будет пропущен.','sm-danger')
   if(r.proposal){
     const p=r.proposal, note=node(card,'div','','sm-change')
     node(note,'b',ops[p.op]+' · прежняя запись')
     node(note,'p',p.old)
     node(note,'small','Основание — «'+p.quote+'»')
     check(note,'Применить изменение прежней записи',p.accept,v=>{p.accept=v})
-    node(note,'small','Без отметки сохранится только новый факт.')
+    node(note,'small','Снимите отметку, чтобы оставить прежний факт и пропустить замену.')
   }
   if(r.op) node(card,'small','Связь с прежней записью · '+(ops[r.op]||auditActions[r.op]))
+  return sourceEditor(card,r,lines)
 }
 function personFields(card,row){
   field(card,row.subject,v=>row.subject=v,'Имя').maxLength=120
@@ -269,15 +319,17 @@ function proposedPeople(body,draft){
 export function review(draft,range,people,save){
   return popup('Проверка сводки',({body,footer,action,actions,finish})=>{
     node(body,'small',range)
+    titleField(body,draft.episode)
     const label=node(body,'label','Сводка')
     field(label,draft.episode.text,v=>{draft.episode.text=v},'Сводка',5)
     const heading=node(body,'b')
     const count=()=>{heading.textContent='Факты · '+draft.facts.length}
     const cards=node(body,'div','','sm-grid')
-    const attach=f=>factEditor(cards,f,people,()=>{
+    const updateSources=new Map()
+    const attach=f=>updateSources.set(f,factEditor(cards,f,people,draft.lines,()=>{
       draft.facts.splice(draft.facts.indexOf(f),1)
       count()
-    })
+    }))
     draft.facts.forEach(attach)
     count()
     button(body,'+ Добавить факт',()=>{
@@ -288,7 +340,11 @@ export function review(draft,range,people,save){
     })
     proposedPeople(body,draft)
     button(footer,'Перегенерировать',()=>finish('retry'),'sm-left')
-    actions(async()=>{await save(accepted(draft));finish('saved')})
+    actions(async()=>{
+      for(const f of draft.facts) if(!f.invalidChange&&(!f.proposal||f.proposal.accept)) updateSources.get(f)()
+      await save(accepted(draft))
+      finish('saved')
+    })
   })
 }
 
@@ -338,7 +394,7 @@ export function auditReview(plan,changes,skipped,save){
     },'sm-primary')
   })
 }
-export function library({state,undoRevision,showPeople=false,lines,people,save,jump,range,trace,status,reindex,probe,resetMemory,undoCount}){
+export function library({state,episodeId,undoRevision,showPeople=false,lines,people,save,jump,range,trace,status,reindex,probe,resetMemory,undoCount}){
   return popup('Память чата',({body,footer,action,finish,error,dialog})=>{
     const dir=state.dir
     const counts=new Map()
@@ -356,9 +412,10 @@ export function library({state,undoRevision,showPeople=false,lines,people,save,j
           if(!old||seen.has(id)) continue
           seen.add(id)
           box??=details(card,'История изменений')
-          const no=lines[state.pos.get(r.since||r.sources[0])]?.no
+          const no=lines[state.pos.get(r.evidence||r.since)]?.no
           node(box,'b',(no==null?'':'№'+no+' · ')+(auditActions[r.op]||ops[r.op]||'Изменение'))
           node(box,'p',old.text)
+          sourceLinks(box,old)
           if(old.known) node(box,'small',old.known.map(k=>k.name+' — '+modes[k.mode]).join(', ')||'Никто не знал')
           queue.push(old)
         }
@@ -370,6 +427,7 @@ export function library({state,undoRevision,showPeople=false,lines,people,save,j
       const bar=node(body,'div','','sm-tabs')
       button(bar,'Записи',draw,selected?'':'sm-primary')
       button(bar,'Персонажи · '+dir.visible.length,profiles,selected?'sm-primary':'')
+      button(bar,'Настройки',()=>finish('settings'))
     }
     for(const r of records) for(const k of r.known||[]) peopleSet.add(k.name)
     const nameList=[...peopleSet]
@@ -443,9 +501,22 @@ export function library({state,undoRevision,showPeople=false,lines,people,save,j
       reset()
       dialog.querySelector('h2').textContent=fresh?'Добавить факт':'Изменить запись'
       const row=structuredClone(original)
-      if(row.type==='episode') field(body,row.text,v=>row.text=v,'Сводка',8)
-      else factEditor(body,row,nameList)
+      let updateSources
+      if(row.type==='episode'){
+        titleField(body,row)
+        field(body,row.text,v=>row.text=v,'Сводка',8)
+      }else updateSources=factEditor(body,row,nameList,lines)
       if(row.quote) node(body,'small','Основание — «'+row.quote+'»')
+      if(row.needsSource) node(body,'small','После правки сводки нужно заново указать источники.')
+      for(const key of ['until','evidence']){
+        if(!row[key]||state.pos.has(row[key])) continue
+        const caption=key==='until'?'Основание для отметки «В прошлом» или «Ошибочный»':'Основание изменения'
+        node(body,'small',caption+' изменилось. Укажите номер подтверждающей реплики.')
+        field(body,'',v=>{
+          const l=lines.find(l=>/^\d+$/.test(v.trim())&&l.no===Number(v))
+          row[key]=l?.id||original[key]
+        },'Номер реплики')
+      }
       check(body,'Закрепить',row.pin,v=>row.pin=v)
       check(body,'Отключить',row.off,v=>row.off=v)
       if(row.type==='fact'){
@@ -462,6 +533,22 @@ export function library({state,undoRevision,showPeople=false,lines,people,save,j
       button(footer,'Назад',draw)
       action('Сохранить',async()=>{
         if(!row.text.trim()) throw Error('Заполните текст записи.')
+        updateSources?.()
+        if(row.type==='episode') row.title=titleOf(row.title)
+        if(row.type==='fact'&&original.needsSource){
+          if(!row.sources.length) throw Error('Укажите подтверждающие сообщения или удалите этот факт.')
+          delete row.needsSource
+        }
+        if(row.type==='fact'&&row.target&&row.quote&&!row.evidence&&!row.sources.some(id=>lines[state.pos.get(id)]?.text.includes(row.quote))){
+          throw Error('Для замены нужен источник с подтверждающей цитатой.')
+        }
+        if(row.until&&!state.pos.has(row.until)&&!row.past&&!row.wrong) delete row.until
+        if((row.evidence&&!state.pos.has(row.evidence))||(row.until&&!state.pos.has(row.until)))
+          throw Error('Укажите действующий номер реплики или отмените изменение.')
+        if(row.evidence&&row.evidence!==original.evidence){
+          if(row.quote&&!lines[state.pos.get(row.evidence)].text.includes(row.quote)) throw Error('В этой реплике нет подтверждающей цитаты.')
+          for(const k of row.known||[]) if(k.since===original.evidence) k.since=row.evidence
+        }
         await save([linkFact(row,dir)])
         finish('again')
       },'sm-primary')
@@ -499,7 +586,7 @@ export function library({state,undoRevision,showPeople=false,lines,people,save,j
         }catch(e){node(preview,'summary',e.message)}
       }
       show()
-      node(body,'small','После подтверждения сводка и связанные факты снова смогут участвовать в ответах. Изменения старых фактов без подтверждающей цитаты будут отвязаны.')
+      node(body,'small','После подтверждения сводка и связанные факты снова смогут участвовать в ответах. Факты, потерявшие все источники или подтверждение замены, останутся на проверке.')
       button(footer,'Назад',draw)
       action('Привязать к репликам',async()=>{
         if(!raw.trim()) throw Error('Укажите диапазон.')
@@ -572,7 +659,7 @@ export function library({state,undoRevision,showPeople=false,lines,people,save,j
         const filtered=records.filter(r=>{
           if(linked&&(r.type!=='fact'||!dir.links(r).includes(linked.id))) return
           if(person&&r.known&&!r.known.some(k=>(k.name===person||(dir.resolve(person)&&dir.resolve(person)===dir.resolve(k.name,k.personId)))&&!['unknown','not_known'].includes(k.mode))) return false
-          if(query&&![r.text,r.property,r.subject,kinds[r.kind],...dir.links(r).flatMap(id=>names(dir.byId.get(id)))].join(' ').toLowerCase().includes(query.toLowerCase())) return false
+          if(query&&![r.title,r.text,r.property,r.subject,kinds[r.kind],...dir.links(r).flatMap(id=>names(dir.byId.get(id)))].join(' ').toLowerCase().includes(query.toLowerCase())) return false
           if(filter==='wrong') return r.wrong
           const past=r.past||state.ended.has(r.id)
           if(filter==='stale') return state.stale.has(r.id)
@@ -581,31 +668,68 @@ export function library({state,undoRevision,showPeople=false,lines,people,save,j
         if(!filtered.length) node(box,'p',records.length?'Нет совпадений.':'Здесь появятся сводки и факты. Начните с /memory или добавьте факт вручную.','sm-empty')
         for(const row of filtered.slice(0,limit)){
           const card=node(box,'section','','sm-fact')
+          const oldVersion=['reveal','refine','merge'].includes(state.successor.get(row.id)?.op)
           const past=row.past||state.ended.has(row.id)
-          const markers=[row.pin?'Закреплено':'',row.wrong?'Ошибочный':'',row.off?'Отключено':'',past?'В прошлом':'',row.type==='episode'?'Сводка':kinds[row.kind],row.subject,row.property].filter(Boolean)
+          const markers=[row.pin?'Закреплено':'',row.wrong?'Ошибочный':'',row.off?'Отключено':'',oldVersion?'Прежняя версия':past?'В прошлом':'',row.type==='episode'?(row.title||'Сводка'):kinds[row.kind],row.subject,row.property].filter(Boolean)
           if(state.stale.has(row.id)) markers.unshift('На проверке')
           node(card,'b',markers.join(' · '))
           node(card,'p',row.text)
-          const since=lines[state.pos.get(row.since||row.sources[0])]?.no
+          const since=lines[state.pos.get(row.since)]?.no
           const successor=state.successor.get(row.id)
-          const until=lines[state.pos.get(row.until||successor?.since||successor?.sources[0])]?.no
+          const until=lines[state.pos.get(row.until||(['reveal','refine','merge'].includes(successor?.op)?null:successor?.since))]?.no
           if(row.type==='fact'&&(since!=null||until!=null)) node(card,'small',[since!=null?'С №'+since:'',until!=null?'до №'+until:''].filter(Boolean).join(' '))
           if(row.known) node(card,'small',row.known.map(k=>(dir.resolve(k.name,k.personId)?.subject||k.name)+' — '+modes[k.mode].toLowerCase()+(state.pos.has(k.since)?' с №'+lines[state.pos.get(k.since)].no:'')).join(', ')||'Никто не знает')
           const controls=node(card,'div','','sm-row')
           button(controls,'Изменить',()=>edit(row))
           showHistory(card,row)
-          const sources=row.sources.length?row.sources:state.episodes.find(e=>e.id===row.batch)?.sources
           if(state.stale.has(row.id)){
             if(row.type==='episode') button(controls,'Проверить',()=>checkSources(row),'sm-link')
-          }else if(sources?.length) button(controls,'№'+range(sources),()=>{finish(null);void jump(sources[0])},'sm-link')
+          }else if(row.type==='episode'){
+            button(controls,'№'+range(row.sources),()=>{finish(null);void jump(row.sources[0])},'sm-link')
+          }
+          if(row.type==='fact') sourceLinks(card,row)
         }
         if(filtered.length>limit) button(box,'Показать ещё',()=>{limit+=40;render()})
       }
       render()
       button(footer,'+ Факт',()=>edit(fact(),true),'sm-left')
-      button(footer,'Настройки',()=>finish('settings'))
+
       button(footer,'Сводка',()=>finish('digest'),'sm-primary')
     }
-    if(showPeople) profiles();else draw()
+    function sourceLinks(card,row){
+      const host=node(card,'div','','sm-source-list')
+      node(host,'small',row.sources.length?'Источники':'Источник не указан')
+      const link=(key,label='')=>{
+        const no=lines[state.pos.get(key)]?.no
+        if(no==null) node(host,'small','Реплика изменилась')
+        else button(host,label+'№'+no,()=>{finish(null);void jump(key)},'sm-link')
+      }
+      for(const id of row.sources) link(id)
+      if(row.evidence&&!row.sources.includes(row.evidence)) link(row.evidence,'Изменение · ')
+      if(row.until) link(row.until,'Основание · ')
+    }
+    function episodeView(ep){
+      reset()
+      dialog.querySelector('h2').textContent=ep.title||'Архив'
+      node(body,'small','Сводка · №'+range(ep.sources))
+      node(body,'p',ep.text)
+      button(body,'Изменить сводку',()=>edit(ep),'sm-link')
+      const facts=records.filter(r=>r.batch===ep.id)
+      node(body,'b','Факты эпизода · '+facts.length)
+      for(const row of facts){
+        const card=node(body,'section')
+        const status=state.stale.has(row.id)?'На проверке':row.wrong?'Ошибка':row.off?'Отключено':row.past||state.ended.has(row.id)?'В прошлом':''
+        node(card,'b',[kinds[row.kind],status].filter(Boolean).join(' · '))
+        node(card,'p',row.text)
+        sourceLinks(card,row)
+        button(card,'Изменить',()=>edit(row),'sm-link')
+      }
+      button(footer,'Память чата',draw,'sm-left')
+      button(footer,'Закрыть',()=>finish(null),'sm-primary')
+    }
+    const selected=state.episodes.find(ep=>ep.id===episodeId)
+    if(selected) episodeView(selected)
+    else if(showPeople) profiles()
+    else draw()
   })
 }

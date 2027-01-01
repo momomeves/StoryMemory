@@ -1,7 +1,7 @@
 {
   "display_name": "StoryMemory",
   "author": "StoryMemory contributors",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "minimum_client_version": "1.20.2",
   "loading_order": 90,
   "js": "index.js",
