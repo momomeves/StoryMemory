@@ -124,7 +124,9 @@ export async function queryVectors(ctx,id,cfg,pool,text,probe){
       probe.progress?.('Проверяю индекс этого чата…')
       start=Date.now()
       const saved=new Set((await send('list',{},10000)).map(Number))
-      const indexed=[...items.keys()].filter(h=>saved.has(h)).length
+      const current=[...items.values()].filter(item=>saved.has(item.hash))
+      const indexed=current.length
+      probe.onIndex?.(new Set(current.map(item=>item.id)))
       notes.push('Индекс этого чата · '+indexed+' из '+items.size+' актуальных фрагментов · '+elapsed())
       if(!saved.size) notes.push('Индекс пуст. Проверьте, завершилась ли индексация.')
       else if(indexed<items.size) notes.push('Индекс неполный. Часть записей пока доступна только по словам.')
@@ -141,7 +143,7 @@ export async function queryVectors(ctx,id,cfg,pool,text,probe){
       if(current&&current.text===entry.text) hits.add(current.id)
     }
     if(probe){
-      notes.push('Поиск · '+elapsed()+' · совпадений по смыслу '+hits.size)
+      notes.push('Поиск · '+elapsed()+' · совпадений по смыслу '+hits.size+' · порог '+source.threshold.toLocaleString('ru-RU'))
       if(!result.metadata.length) notes.push('Сервис ответил, совпадений выше порога нет.')
       else if(!hits.size) notes.push('Найденные фрагменты не совпали с актуальной памятью чата.')
     }

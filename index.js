@@ -65,7 +65,9 @@ async function read(swipe=false){
     undo:clearedRows(data.rows,local.id,data.rev),
     signature:signature(lines),actor:actor(ctx),config:cfg()}
 }
-const vectorPool=doc=>material(doc.state,doc.lines,doc.actor,doc.config,true)
+const vectorPool=(doc,report)=>material(doc.state,doc.lines,doc.actor,{
+  ...doc.config,shareSummaries:doc.config.sharedChats?.[doc.id]===true,
+},true,report)
 async function indexChat(doc,force=false,report=()=>{}){
   guard(doc)
   const ctx=context(),p=provider(ctx)
@@ -78,7 +80,11 @@ async function indexChat(doc,force=false,report=()=>{}){
       indexStatus.set(doc.id,'Векторы · '+n+' из '+total)
       if(same(doc.id)) showStatus()
       report(n,total)
-    },force,()=>same(doc.id)&&epoch===doc.epoch&&permitted(provider(context()),cfg(),doc.id))
+    },force,()=>{
+      const current=cfg()
+      return same(doc.id)&&epoch===doc.epoch&&permitted(provider(context()),current,doc.id)&&
+        current.sharedChats?.[doc.id]===doc.config.sharedChats?.[doc.id]&&current.archive===doc.config.archive
+    })
   }catch(e){
     indexStatus.set(doc.id,'Векторы недоступны · поиск по словам')
     if(same(doc.id)) showStatus()
@@ -335,9 +341,12 @@ async function configure(){
   if(result==='again'||result==='profiles') return openLibrary(result)
 }
 async function lookup(doc,query,progress){
-  const pool=vectorPool(doc)
+  const summaryCheck=progress?[]:undefined
+  const pool=vectorPool(doc,summaryCheck)
+  let indexed
   const res=await queryVectors(context(),doc.id,doc.config,pool,query,progress?{
     progress,
+    onIndex:ids=>{indexed=ids},
     stillAllowed:key=>{
       const p=provider(context())
       return same(doc.id)&&doc.epoch===epoch&&p.key===key&&permitted(p,cfg(),doc.id)
@@ -345,6 +354,23 @@ async function lookup(doc,query,progress){
   }:undefined)
   if(progress) guard(doc)
   const selected=await collect({pool,query,hits:res.hits,state:doc.state,lines:doc.lines,cfg:doc.config,count:tokenCount})
+  if(progress) {
+    guard(doc)
+    const byId=new Map(summaryCheck.map(e=>[e.id,e]))
+    const hits=new Set(res.hits), archive=new Set()
+    for(const r of pool){
+      if(r.type==='line') archive.add(r.recordId||r.id)
+      if(r.type!=='episode') continue
+      const ep=byId.get(r.recordId||r.id)
+      ep.parts++
+      if(indexed) ep.indexed=(ep.indexed||0)+Number(indexed.has(r.id))
+      if(hits.has(r.id)) ep.hits++
+    }
+    for(const row of selected.selected) if(row.type==='episode') byId.get(row.id).selected++
+    for(const ep of summaryCheck) ep.omitted=selected.omitted.get(ep.id)||'Нет подходящего совпадения'
+    selected.summaryCheck=summaryCheck
+    selected.archiveCount=archive.size
+  }
   return {...selected,mode:res.mode,notes:res.notes,id:doc.id}
 }
 async function jump(doc,id){
@@ -422,7 +448,8 @@ async function intercept(chat,_size,_abort,type){
   try{
     const doc=await read(type==='swipe')
     if(!doc.state.live.length) return
-    const query=doc.lines.slice(-(doc.config.depth+1)).map(l=>l.text.slice(-550)).join('\n')
+    const removed=archived(doc.state,doc.lines,doc.config)
+    const query=doc.lines.filter(l=>!removed.has(l.id)).slice(-(doc.config.depth+1)).map(l=>l.text.slice(-550)).join('\n')
     const result=await lookup(doc,query)
     if(!same(id)||doc.epoch!==epoch||!cfg().recall||signature(transcript(context().chat,type==='swipe'))!==doc.signature) return
     context().setExtensionPrompt(TAG,result.content,1,1,false,0)

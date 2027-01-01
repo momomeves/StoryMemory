@@ -170,7 +170,7 @@ function sourceEditor(card,row,lines){
   }
 }
 export function settings(config,ctx,id,save,command='memory'){
-  const c={...config,consents:{...config.consents}}, p=provider(ctx)
+  const c={...config,consents:{...config.consents},sharedChats:{...config.sharedChats}}, p=provider(ctx)
   const initial=JSON.stringify(c)
   return popup('Сюжетная память',({body,footer,actions,finish})=>{
     const draw=()=>{
@@ -194,6 +194,13 @@ export function settings(config,ctx,id,save,command='memory'){
       quantity(body,'Бюджет памяти в токенах',c,'budget',50,8000,50)
       for(const [key,title] of [['preview','Проверять сводку перед сохранением'],['preselect','Заранее отмечать замены фактов в сводке'],['detect','Выявлять новых персонажей при создании сводки'],['checkBooks','Учитывать карточку, персону и лорбуки'],['recall','Подключать воспоминания к ответам'],['last','Всегда включать последнюю сводку'],['notify','Показывать уведомления в чате'],['vectors','Использовать векторный поиск Таверны']])
         check(body,title,c[key],value=>{c[key]=value})
+      if(id){
+        check(body,'Искать по сводкам независимо от знаний',c.sharedChats[id]===true,v=>{
+          if(v)c.sharedChats[id]=true
+          else delete c.sharedChats[id]
+        })
+        node(body,'small','Только для этого чата. Текст старых и новых сводок станет доступен персонажу и включённому векторному поиску, даже если факт закрыт или устарел. Уберите секреты из самих сводок. Ограничения фактов и реплик сохранятся.')
+      }
       node(body,'small','Отправка переписки анализатору требует подтверждения и может быть платной. Замены старых фактов всегда требуют проверки.')
       const prompt=details(body,'Промт создания сводки')
       field(prompt,c.prompt,v=>{c.prompt=v},'Инструкция для анализатора',6)
@@ -215,7 +222,7 @@ export function settings(config,ctx,id,save,command='memory'){
         check(vectors,'Разрешаю отправлять факты, персонажей, сводки, выбранный архив и поисковые фразы этого чата источнику '+p.label+'. Возможна оплата.',c.consents[id]===key,v=>{if(v)c.consents[id]=key;else delete c.consents[id]})
       }
       node(vectors,'small','Бюджет относится к вставке StoryMemory. Собственное добавление сообщений из Vector Storage и других расширений настраивается отдельно.')
-      button(body,'По умолчанию',()=>{Object.assign(c,defaults,{consents:{}});draw()})
+      button(body,'По умолчанию',()=>{Object.assign(c,defaults,{consents:{},sharedChats:{}});draw()})
     }
     draw()
     actions(async()=>{
@@ -559,9 +566,30 @@ export function library({state,episodeId,undoRevision,showPeople=false,lines,peo
       if(!res){node(container,'small','Пока нет данных о запросе в этой вкладке.');return}
       node(container,'small',res.mode+' · ≈ '+res.tokens+' токенов · скрыто из запроса '+res.removed.size)
       for(const line of res.notes||[]) node(container,'small',line)
+      if(res.summaryCheck?.length){
+        const excluded=res.summaryCheck.filter(ep=>ep.reason&&!ep.onlyArchive)
+        node(container,'small','Доступно сводок · '+(res.summaryCheck.length-excluded.length)+' из '+res.summaryCheck.length+
+          ' · реплик архива · '+res.archiveCount)
+        if(excluded.some(ep=>ep.canShare)) node(container,'small','Часть сводок скрыта из-за фактов. Проверьте настройку «Искать по сводкам независимо от знаний» в этом чате.')
+        const box=details(container,'Разбор по сводкам')
+        for(const ep of res.summaryCheck){
+          const record=history.get(ep.id)
+          if(!record) continue
+          node(box,'b','№'+(range(record.sources)||record.originalRange?.join('–')||'?')+' · '+(record.title||'Сводка'))
+          if(ep.reason&&!ep.onlyArchive) node(box,'small','Исключена · '+ep.reason)
+          else{
+            node(box,'small',(ep.indexed==null?'Фрагментов · '+ep.parts:'В индексе · '+ep.indexed+' из '+ep.parts)+' · по смыслу · '+ep.hits+' · выбрано · '+ep.selected)
+            if(ep.onlyArchive) node(box,'small','Исходные реплики закрыты · '+ep.reason)
+            if(!ep.selected) node(box,'small',ep.omitted)
+          }
+        }
+      }
       if(res.skipped) node(container,'small','Не поместилось в бюджет · '+res.skipped)
       for(const row of res.selected){
-        node(container,'b',row.reason)
+        const record=history.get(row.id)
+        const source=row.type==='line'?[row.id]:record?.sources
+        const title=row.type==='episode'?record?.title||'Сводка':row.type==='line'?'Реплика':isPerson(record||{})?'Персонаж':'Факт'
+        node(container,'b',[title,source?.length?'№'+range(source):'',row.reason,row.rank?'место в поиске · '+row.rank:''].filter(Boolean).join(' · '))
         node(container,'p',row.text)
       }
       if(!res.selected.length) node(container,'p','Подходящие записи не найдены.')

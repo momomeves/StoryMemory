@@ -74,6 +74,7 @@ dialog.sm-dialog{
 .sm-dialog .sm-tabs{display:grid;grid-template-columns:auto 1fr auto;gap:6px}
 .sm-dialog .sm-tabs button{width:100%;padding:8px 4px}
 .sm-dialog .sm-report b{margin-top:5px}
+.sm-dialog .sm-report details>b,.sm-dialog .sm-report details>small{display:block}
 .sm-dialog .sm-danger{border-color:#b4877a}
 #chat .mes.sm-folded:not(.sm-fold-start){display:none!important}
 /* #chat is a column flexbox. A collapsed message must keep the full height
