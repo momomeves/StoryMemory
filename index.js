@@ -334,11 +334,18 @@ async function configure(){
   },command?.name)
   if(result==='again'||result==='profiles') return openLibrary(result)
 }
-async function lookup(doc,query){
+async function lookup(doc,query,progress){
   const pool=vectorPool(doc)
-  const res=await queryVectors(context(),doc.id,doc.config,pool,query)
+  const res=await queryVectors(context(),doc.id,doc.config,pool,query,progress?{
+    progress,
+    stillAllowed:key=>{
+      const p=provider(context())
+      return same(doc.id)&&doc.epoch===epoch&&p.key===key&&permitted(p,cfg(),doc.id)
+    },
+  }:undefined)
+  if(progress) guard(doc)
   const selected=await collect({pool,query,hits:res.hits,state:doc.state,lines:doc.lines,cfg:doc.config,count:tokenCount})
-  return {...selected,mode:res.mode,id:doc.id}
+  return {...selected,mode:res.mode,notes:res.notes,id:doc.id}
 }
 async function jump(doc,id){
   if(!same(doc.id)) return
@@ -382,7 +389,7 @@ async function openLibrary(start='again',episodeId){
       next=await library({state,lines,episodeId:next==='episode'?episodeId:null,showPeople:next==='profiles',undoRevision:rollback.length?()=>save(doc,rollback):null,people:chars(context()),range,save:rows=>save(doc,rows),
         undoCount:doc.undo.length,resetMemory:undo=>save(doc,resetRows(doc,undo),undo?'restore':'clear'),
         trace:trace?.id===id?trace:null,status:()=>vectorLabel(id),jump:key=>jump(doc,key),
-        probe:q=>{guard(doc);return lookup(doc,q)},reindex:fn=>indexChat(doc,true,fn)})
+        probe:(q,progress)=>{guard(doc);return lookup(doc,q,progress)},reindex:fn=>indexChat(doc,true,fn)})
       if(next==='audit'){await audit(doc);if(!same(id))return;next='again'}
     }while(next==='again'||next==='profiles')
     if(next==='settings') await configure()

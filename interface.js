@@ -558,6 +558,7 @@ export function library({state,episodeId,undoRevision,showPeople=false,lines,peo
       container.replaceChildren()
       if(!res){node(container,'small','Пока нет данных о запросе в этой вкладке.');return}
       node(container,'small',res.mode+' · ≈ '+res.tokens+' токенов · скрыто из запроса '+res.removed.size)
+      for(const line of res.notes||[]) node(container,'small',line)
       if(res.skipped) node(container,'small','Не поместилось в бюджет · '+res.skipped)
       for(const row of res.selected){
         node(container,'b',row.reason)
@@ -645,7 +646,10 @@ export function library({state,episodeId,undoRevision,showPeople=false,lines,peo
       const actions=node(searchTest,'div','','sm-row')
       action('Проверить поиск',async()=>{
         if(!input.value.trim()) throw Error('Введите пробную реплику.')
-        report(result,await probe(input.value))
+        result.setAttribute('aria-live','polite')
+        result.textContent='Проверяю поиск…'
+        try{report(result,await probe(input.value,message=>result.textContent=message))}
+        catch(e){result.textContent='Проверка остановлена.';throw e}
       },'',actions)
       action('Перестроить индекс',async()=>{
         await reindex((n,total)=>result.textContent='Обработано '+n+' из '+total)

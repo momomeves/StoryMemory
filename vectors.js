@@ -16,13 +16,51 @@ export function provider(ctx) {
   return {body,available:true,key:stamp(body),external:source!=='transformers',
     label:[source,model].filter(Boolean).join(' · '),threshold:Number(v.score_threshold??0.3)}
 }
+const phases={query:'Поиск',list:'Чтение индекса',insert:'Запись в индекс',delete:'Обновление индекса'}
+class VectorFailure extends Error {}
+function failure(action,message){
+  return new VectorFailure(phases[action]+' · '+message)
+}
+function httpHint(code){
+  if(code===401||code===403) return 'Обновите страницу Таверны и проверьте вход.'
+  if(code===404) return 'Таверна не нашла обработчик Vector Storage.'
+  if(code===400||code===422) return 'Таверна отклонила параметры запроса.'
+  if(code===429) return 'Сервис ограничил частоту запросов.'
+  if(code>=500) return 'Ошибка на стороне сервера. Проверьте вывод Termux.'
+  return 'Запрос не выполнен.'
+}
+// Never show raw response bodies, endpoint URLs, credentials or message text.
 function request(ctx,id,p){
   return async(action,data,ms=20000)=>{
-    const res=await fetch('/api/vector/'+action,{method:'POST',headers:ctx.getRequestHeaders(),
-      body:JSON.stringify({...p.body,collectionId:'storymemory_'+id,...data}),
-      signal:AbortSignal.timeout(ms),redirect:'error',cache:'no-store'})
-    if(!res.ok) throw Error('Vector Storage недоступен. Проверьте его настройки и повторите индексацию.')
-    if(action==='query'||action==='list') return res.json()
+    const controller=new AbortController()
+    const timer=setTimeout(()=>controller.abort(),ms)
+    try{
+      const payload=JSON.stringify({...p.body,collectionId:'storymemory_'+id,...data})
+      const headers=ctx.getRequestHeaders()
+      let res
+      try{
+        res=await fetch('/api/vector/'+action,{method:'POST',headers,body:payload,
+          signal:controller.signal,redirect:'manual',cache:'no-store'})
+      }catch(e){
+        if(controller.signal.aborted||e?.name==='TimeoutError') throw failure(action,'Нет ответа за '+(ms/1000).toLocaleString('ru-RU')+' с.')
+        if(e?.name==='AbortError') throw failure(action,'Запрос прерван.')
+        throw failure(action,'Браузер не получил ответ от Таверны. Проверьте соединение и доступ к серверу.')
+      }
+      if(res.type==='opaqueredirect'||(res.status>=300&&res.status<400))
+        throw failure(action,'Таверна перенаправила запрос. Проверьте вход и журнал индекса в Termux. Повтора не было.')
+      if(!res.ok) throw failure(action,'HTTP '+res.status+'. '+httpHint(res.status))
+      if(action!=='query'&&action!=='list') return
+      let value
+      try{ value=await res.json() }
+      catch{
+        if(controller.signal.aborted) throw failure(action,'Время чтения ответа истекло.')
+        throw failure(action,'Таверна вернула ответ не в формате JSON.')
+      }
+      const entries=action==='list'?value:value?.metadata
+      if(!Array.isArray(entries))
+        throw failure(action,'Неожиданный формат данных Vector Storage.')
+      return value
+    }finally{clearTimeout(timer)}
   }
 }
 function chunks(pool) {
@@ -68,20 +106,49 @@ export async function sync(ctx,id,cfg,pool,onProgress=()=>{},rebuild=false,still
   jobs.set(id,job)
   try {await job} finally {if(jobs.get(id)===job)jobs.delete(id)}
 }
-export async function queryVectors(ctx,id,cfg,pool,text) {
+export async function queryVectors(ctx,id,cfg,pool,text,probe){
   const source=provider(ctx)
-  if(!permitted(source,cfg,id)||!text.trim()||!pool.length) return {hits:[],mode:'по словам и свойствам'}
+  const words='по словам и свойствам',notes=[]
+  const skip=reason=>({hits:[],mode:words,notes:[reason]})
+  if(!cfg.vectors) return skip('Векторный поиск выключен в StoryMemory.')
+  if(!source.available) return skip('Проверьте источник и адрес в Vector Storage.')
+  if(!permitted(source,cfg,id)) return skip('Для этого чата нужно разрешить векторы в настройках StoryMemory.')
+  if(!text.trim()||!pool.length) return skip('Нет доступных записей или поисковой фразы.')
+  const send=request(ctx,id,source)
+  let start=Date.now(),stage='Подготовка'
+  const elapsed=()=>Math.max(0,Date.now()-start)+' мс'
   try {
     const items=chunks(pool)
-    const result=await request(ctx,id,source)('query',{searchText:text,topK:18,threshold:source.threshold},4500)
-    // Only take identities from the index. Never inject text from an old swipe or another collection.
+    if(probe){
+      stage='Чтение индекса'
+      probe.progress?.('Проверяю индекс этого чата…')
+      start=Date.now()
+      const saved=new Set((await send('list',{},10000)).map(Number))
+      const indexed=[...items.keys()].filter(h=>saved.has(h)).length
+      notes.push('Индекс этого чата · '+indexed+' из '+items.size+' актуальных фрагментов · '+elapsed())
+      if(!saved.size) notes.push('Индекс пуст. Проверьте, завершилась ли индексация.')
+      else if(indexed<items.size) notes.push('Индекс неполный. Часть записей пока доступна только по словам.')
+      if(probe.stillAllowed&&!probe.stillAllowed(source.key)) return skip('Изменились чат или настройки. Проверка остановлена.')
+      probe.progress?.('Проверяю поиск · ожидание до 30 с…')
+    }
+    stage='Поиск'
+    start=Date.now()
+    const result=await send('query',{searchText:text,topK:18,threshold:source.threshold},probe?30000:4500)
+    // Only take identities from the index. Never inject text from stale records.
     const hits=new Set()
     for(const entry of result.metadata){
-      const current=items.get(entry.hash)
+      const current=items.get(Number(entry?.hash))
       if(current&&current.text===entry.text) hits.add(current.id)
     }
-    return {hits:[...hits],mode:'по словам, свойствам и смыслу'}
-  } catch {
-    return {hits:[],mode:'по словам и свойствам · векторы недоступны'}
+    if(probe){
+      notes.push('Поиск · '+elapsed()+' · совпадений по смыслу '+hits.size)
+      if(!result.metadata.length) notes.push('Сервис ответил, совпадений выше порога нет.')
+      else if(!hits.size) notes.push('Найденные фрагменты не совпали с актуальной памятью чата.')
+    }
+    return {hits:[...hits],mode:hits.size?'по словам, свойствам и смыслу':words+' · векторы доступны',notes}
+  } catch(e) {
+    const message=e instanceof VectorFailure?e.message:stage+' · Внутренняя ошибка StoryMemory.'
+    notes.push(message+' · '+elapsed())
+    return {hits:[],mode:words+' · векторы недоступны',notes}
   }
 }
