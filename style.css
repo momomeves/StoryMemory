@@ -76,13 +76,24 @@ dialog.sm-dialog{
 .sm-dialog .sm-report b{margin-top:5px}
 .sm-dialog .sm-danger{border-color:#b4877a}
 #chat .mes.sm-folded:not(.sm-fold-start){display:none!important}
-#chat .mes.sm-folded.sm-fold-start{display:flex!important;justify-content:center;padding:6px;min-height:0}
+/* #chat is a column flexbox. A collapsed message must keep the full height
+   of its controls even when long messages fill the viewport. */
+#chat .mes.sm-folded.sm-fold-start{
+  display:flex!important;flex:0 0 auto!important;flex-direction:row!important;
+  align-items:center!important;justify-content:center;box-sizing:border-box;
+  width:100%!important;height:auto!important;min-height:54px!important;max-height:none!important;
+  margin:0!important;padding:4px 8px!important;border:0!important;
+  background:transparent!important;box-shadow:none!important;content-visibility:visible!important;
+}
+#chat .mes.sm-folded.sm-fold-start::before,
+#chat .mes.sm-folded.sm-fold-start::after{display:none!important}
 #chat .mes.sm-folded > :not(.sm-unfold){display:none!important}
-#chat .mes .sm-unfold{display:flex;align-items:stretch;width:min(100%,520px);margin:0 auto;
+#chat .mes .sm-unfold{display:flex!important;flex-direction:row;align-items:stretch;box-sizing:border-box;
+  width:min(100%,520px);min-width:0;min-height:46px;height:auto;margin:0 auto;
   background:var(--SmartThemeBlurTintColor,#222);border:1px solid var(--SmartThemeBorderColor,#8888);
   color:var(--SmartThemeBodyColor,#eee);border-radius:12px;overflow:hidden;font:inherit;font-size:14px}
 #chat .mes .sm-unfold button{color:inherit;background:transparent;cursor:pointer;min-height:44px;margin:0;
-  display:flex;align-items:center;gap:8px;font:inherit;text-align:left;border:0;padding:7px 10px}
+  display:flex!important;box-sizing:border-box;align-items:center;gap:8px;font:inherit;text-align:left;border:0;padding:7px 10px}
 #chat .mes .sm-unfold .sm-expand{flex:1;min-width:0}
 #chat .mes .sm-unfold .sm-read{border-inline-start:1px solid var(--SmartThemeBorderColor,#8888);min-width:44px;justify-content:center}
 #chat .mes .sm-unfold button:hover{background:#8882}
