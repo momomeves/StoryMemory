@@ -28,7 +28,7 @@ function request(ctx,id,p){
 function chunks(pool) {
   const items=new Map()
   for(const row of pool) {
-    const full=[row.subject,row.property,row.text].filter(Boolean).join(' · ')
+    const full=[row.subject,row.property,row.searchNames,row.text].filter(Boolean).join(' · ')
     for(let i=0;i<full.length;i+=850) {
       const text=full.slice(i,i+900)
       const hash=Number.parseInt(stamp([row.id,i,text]).slice(0,13),16)

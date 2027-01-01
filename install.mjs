@@ -74,7 +74,7 @@ function install() {
         mkdirSync(ui,{recursive:true})
         const frontend=join(stage,'1')
         mkdirSync(frontend)
-        for (const name of ['manifest.json','index.js','style.css','memory.js','vectors.js','interface.js'])
+        for (const name of ['manifest.json','index.js','style.css','memory.js','vectors.js','interface.js','people.js','audit.js'])
           copyFileSync(join(here,name),join(frontend,name))
         writeFileSync(join(frontend,marker),'StoryMemory\n')
       }

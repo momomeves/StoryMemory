@@ -1,4 +1,6 @@
 import {kinds,modes,ops,defaults,instruction,fact,accepted,stamp,rangeFor,rebind} from './memory.js'
+import {isPerson,normalPerson,names,key,combine,linkFact} from './people.js'
+import {actions as auditActions,protectedRow} from './audit.js'
 import {provider} from './vectors.js'
 
 export const node=(parent,tag,txt='',cls='')=>{
@@ -119,8 +121,8 @@ export function popup(title,draw) {
 export function setup(){
   return popup('Установка StoryMemory',({body,finish,footer})=>{
     node(body,'p','Нужен серверный модуль SQLite. Запустите установщик из папки StoryMemory на устройстве с Таверной.')
-    node(body,'small','Для установки по ссылке в основной профиль остановите Таверну в Termux через Ctrl+C и выполните команду ниже. При установке из ZIP следуйте инструкции в архиве.')
-    const cmd=field(body,'cd ~/SillyTavern && bash data/default-user/extensions/StoryMemory/install.sh && bash start.sh',()=>{},'Команда для Termux',3)
+    node(body,'small','Остановите Таверну в Termux через Ctrl+C. Команда учитывает установку для всех пользователей и в основном профиле.')
+    const cmd=field(body,'cd ~/SillyTavern && (p=public/scripts/extensions/third-party/StoryMemory/install.sh; if [ ! -f "$p" ]; then p=data/default-user/extensions/StoryMemory/install.sh; fi; bash "$p") && bash start.sh',()=>{},'Команда для Termux',3)
     cmd.readOnly=true
     button(body,'Скопировать команду',async e=>{
       try{await navigator.clipboard.writeText(cmd.value);e.target.textContent='Скопировано'}
@@ -145,27 +147,30 @@ export function settings(config,ctx,id,save,command='memory'){
       node(body,'small','Старые обработанные сообщения свернутся в архив. Закрепления и новая переписка останутся на экране. Чтобы вернуть реплики в чат, отключите подключение воспоминаний к ответам.')
       quantity(body,'Максимум фактов за сводку',c,'maxFacts',1,8)
       quantity(body,'Бюджет памяти в токенах',c,'budget',50,8000,50)
-      for(const [key,title] of [['preview','Проверять сводку перед сохранением'],['recall','Подключать воспоминания к ответам'],['last','Всегда включать последнюю сводку'],['notify','Показывать уведомления в чате'],['vectors','Использовать векторный поиск Таверны']])
+      for(const [key,title] of [['preview','Проверять сводку перед сохранением'],['detect','Выявлять новых персонажей при создании сводки'],['checkBooks','Учитывать карточку, персону и лорбуки'],['recall','Подключать воспоминания к ответам'],['last','Всегда включать последнюю сводку'],['notify','Показывать уведомления в чате'],['vectors','Использовать векторный поиск Таверны']])
         check(body,title,c[key],value=>{c[key]=value})
       node(body,'small','Отправка переписки анализатору требует подтверждения и может быть платной. Замены старых фактов всегда требуют проверки.')
       const prompt=details(body,'Промт создания сводки')
       field(prompt,c.prompt,v=>{c.prompt=v},'Инструкция для анализатора',6)
       node(prompt,'small','Схема ответа и правила ссылок на реплики добавляются автоматически.')
       button(prompt,'Восстановить промт',()=>{c.prompt=instruction;prompt.querySelector('textarea').value=instruction})
+      const audit=details(body,'Промт обновления фактов')
+      const custom=field(audit,c.auditPrompt,v=>{c.auditPrompt=v},'Инструкция для ревизии',6)
+      button(audit,'Восстановить промт',()=>{custom.value=c.auditPrompt=defaults.auditPrompt})
       const vectors=details(body,'Векторный поиск · '+p.label)
       node(vectors,'small',p.available?'Модель выбирается в Vector Storage. StoryMemory хранит свой индекс этого чата.':'Источник недоступен. Работает поиск по тексту и свойствам.')
       check(vectors,'Искать в оригинальных репликах архива',c.archive,v=>{c.archive=v})
       quantity(vectors,'Предыдущих сообщений для поиска',c,'depth',1,12)
       if(p.external&&id){
         const key=stamp([p.key,id])
-        check(vectors,'Разрешаю отправлять факты, сводки, выбранный архив и поисковые фразы этого чата источнику '+p.label+'. Возможна оплата.',c.consents[id]===key,v=>{if(v)c.consents[id]=key;else delete c.consents[id]})
+        check(vectors,'Разрешаю отправлять факты, персонажей, сводки, выбранный архив и поисковые фразы этого чата источнику '+p.label+'. Возможна оплата.',c.consents[id]===key,v=>{if(v)c.consents[id]=key;else delete c.consents[id]})
       }
       node(vectors,'small','Бюджет относится к вставке StoryMemory. Собственное добавление сообщений из Vector Storage и других расширений настраивается отдельно.')
       button(body,'По умолчанию',()=>{Object.assign(c,defaults,{consents:{}});draw()})
     }
     draw()
     actions(async()=>{
-      if(!c.prompt.trim()) throw Error('Заполните промт или восстановите стандартный.')
+      if(!c.prompt.trim()||!c.auditPrompt.trim()) throw Error('Заполните промт или восстановите стандартный.')
       await save(c)
       finish(true)
     })
@@ -235,7 +240,31 @@ function factEditor(host,r,people,remove) {
     check(note,'Применить изменение прежней записи',p.accept,v=>{p.accept=v})
     node(note,'small','Без отметки сохранится только новый факт.')
   }
-  if(r.op) node(card,'small','Связь с прежней записью · '+ops[r.op])
+  if(r.op) node(card,'small','Связь с прежней записью · '+(ops[r.op]||auditActions[r.op]))
+}
+function personFields(card,row){
+  field(card,row.subject,v=>row.subject=v,'Имя').maxLength=120
+  field(card,row.aliases.join(', '),v=>row.aliases=v.split(',').map(s=>s.trim()).filter(Boolean),'Псевдонимы через запятую').maxLength=1200
+  field(card,row.text,v=>row.text=v,'Кратко о персонаже, без секретов',3).maxLength=600
+}
+function proposedPeople(body,draft){
+  const block=details(body,'Новые персонажи · '+draft.people.length)
+  block.open=draft.people.length>0
+  node(block,'small','Выберите, кого добавить. Оставьте в описании только общедоступные сведения. Пропущенных можно предложить снова.')
+  const cards=node(block,'div','','sm-grid')
+  const attach=item=>{
+    const card=node(cards,'section')
+    personFields(card,item.row)
+    const options={skip:'Пропустить',add:'Добавить',ignore:'Больше не предлагать'}
+    for(const p of draft.directory.visible) options[p.id]='Это '+p.subject+' · добавить псевдоним'
+    choose(card,options,item.action,v=>item.action=v,'Что сделать с персонажем')
+  }
+  draft.people.forEach(attach)
+  button(block,'+ Персонаж',()=>{
+    const item={row:{...fact(),kind:'person',aliases:[]},action:'add'}
+    draft.people.push(item);attach(item)
+    cards.lastElementChild.querySelector('input').focus()
+  })
 }
 export function review(draft,range,people,save){
   return popup('Проверка сводки',({body,footer,action,actions,finish})=>{
@@ -257,23 +286,158 @@ export function review(draft,range,people,save){
       attach(f);count()
       cards.lastElementChild.querySelector('textarea').focus()
     })
+    proposedPeople(body,draft)
     button(footer,'Перегенерировать',()=>finish('retry'),'sm-left')
     actions(async()=>{await save(accepted(draft));finish('saved')})
   })
 }
 
-export function library({state,lines,people,save,jump,range,trace,status,reindex,probe,resetMemory,undoCount}){
+export function approveAudit(plan,model){
+  return popup('Обновить факты?',({body,footer,finish})=>{
+    node(body,'b',model)
+    node(body,'p','Запросов · '+plan.pages.length+'   ≈ '+plan.estimate.toLocaleString('ru-RU')+' входных токенов')
+    node(body,'p','Анализатор получит активные факты и персонажей ('+plan.rows.length+'), сводки ('+plan.summaryCount+') и переписку с архивом ('+plan.lines.length+' реплик). Расходуется лимит или деньги.')
+    node(body,'small','При разбиении на части модель может пропустить связи между ними. Проверка не меняет память до вашего подтверждения.')
+    button(footer,'Отмена',()=>finish(null))
+    button(footer,'Проверить',()=>finish(true),'sm-primary')
+  })
+}
+export function auditReview(plan,changes,skipped,save){
+  return popup('Проверка памяти',({body,footer,finish,action})=>{
+    node(body,'b','Предложений · '+changes.length+'   Проверено записей · '+plan.rows.length)
+    if(skipped) node(body,'small','Пропущено неподтверждённых предложений · '+skipped)
+    if(changes.length) node(body,'small','Отметьте нужные изменения. До следующей правки памяти ревизию можно отменить.')
+    else node(body,'p','Нет подтверждённых изменений.')
+    const touched=new Set(changes.flatMap(c=>c.old))
+    for(const c of changes){
+      const section=node(body,'section')
+      check(section,auditActions[c.op],false,v=>c.accept=v)
+      if(c.old.some(protectedRow)) node(section,'b','Ручная или закреплённая запись')
+      for(const r of c.old) node(section,'p',(isPerson(r)?r.subject+' · ':'')+r.text)
+      if(!['wrong','past'].includes(c.op)){
+        node(section,'small','Предложение')
+        if(isPerson(c.row)) personFields(section,c.row)
+        else {
+          field(section,c.row.text,v=>c.row.text=v,'Новый текст',3)
+          if(c.row.known) node(section,'small',c.row.known.map(k=>k.name+' — '+modes[k.mode]).join(', ')||'Никто не знает')
+        }
+      }
+      node(section,'small',c.why)
+      if(c.source){
+        const source=details(section,'№'+c.source.no+' · «'+c.quote+'»')
+        node(source,'p',c.source.name+' · '+c.source.text)
+      }
+    }
+    const rest=details(body,'Без предложений · '+(plan.rows.length-touched.size))
+    for(const r of plan.rows) if(!touched.has(r)) node(rest,'p',r.text)
+    button(footer,'Закрыть',()=>finish(null))
+    if(changes.length) action('Применить выбранные',async()=>{
+      if(changes.some(c=>c.accept&&c.old.some(protectedRow))&&!confirm('Изменить отмеченные ручные или закреплённые записи?')) return
+      await save()
+      finish(true)
+    },'sm-primary')
+  })
+}
+export function library({state,undoRevision,showPeople=false,lines,people,save,jump,range,trace,status,reindex,probe,resetMemory,undoCount}){
   return popup('Память чата',({body,footer,action,finish,error,dialog})=>{
-    const peopleSet=new Set(people)
-    const records=state.records
+    const dir=state.dir
+    const counts=new Map()
+    for(const r of state.records) if(r.type==='fact'&&!isPerson(r)){
+      for(const id of dir.links(r)) counts.set(id,(counts.get(id)||0)+1)
+    }
+    const history=new Map(state.records.map(r=>[r.id,r]))
+    function showHistory(card,row){
+      const seen=new Set([row.id]),queue=[row]
+      let box
+      while(queue.length){
+        const r=queue.shift()
+        for(const id of [r.target,...(r.also||[])]){
+          const old=history.get(id)
+          if(!old||seen.has(id)) continue
+          seen.add(id)
+          box??=details(card,'История изменений')
+          const no=lines[state.pos.get(r.since||r.sources[0])]?.no
+          node(box,'b',(no==null?'':'№'+no+' · ')+(auditActions[r.op]||ops[r.op]||'Изменение'))
+          node(box,'p',old.text)
+          if(old.known) node(box,'small',old.known.map(k=>k.name+' — '+modes[k.mode]).join(', ')||'Никто не знал')
+          queue.push(old)
+        }
+      }
+    }
+    const peopleSet=new Set([...people,...dir.visible.map(p=>p.subject)])
+    const records=state.records.filter(r=>!isPerson(r))
+    const tabs=(selected)=>{
+      const bar=node(body,'div','','sm-tabs')
+      button(bar,'Записи',draw,selected?'':'sm-primary')
+      button(bar,'Персонажи · '+dir.visible.length,profiles,selected?'sm-primary':'')
+    }
     for(const r of records) for(const k of r.known||[]) peopleSet.add(k.name)
     const nameList=[...peopleSet]
-    let query='',filter='all',person='',limit=40
+    let query='',filter='all',person='',linked=null,limit=40
     const reset=()=>{
       error.textContent=''
       body.replaceChildren()
       footer.replaceChildren()
       body.scrollTop=0
+    }
+    function editProfile(original,fresh=false){
+      reset()
+      dialog.querySelector('h2').textContent=fresh?'Добавить персонажа':'Изменить персонажа'
+      const row=structuredClone(original)
+      personFields(body,row)
+      node(body,'small','Описание может попадать в ответы. Для секретов используйте факты с ограничениями знаний.')
+      let merge=''
+      const others=dir.visible.filter(r=>r.id!==row.id)
+      if(!fresh&&others.length){
+        choose(body,Object.fromEntries([['','Объединить с…'],...others.map(r=>[r.id,r.subject])]),'',v=>merge=v,'Объединить с персонажем')
+        node(body,'small','При объединении сохранятся описание открытой карточки, все имена и связи обеих карточек.')
+      }
+      if(!fresh) action('Удалить',async()=>{
+        if(!confirm('Удалить карточку? Факты останутся.')) return
+        await save([{...original,deleted:true}])
+        finish('profiles')
+      },'sm-danger sm-left')
+      button(footer,'Назад',profiles)
+      action('Сохранить',async()=>{
+        const other=others.find(p=>p.id===merge)
+        if(other&&!confirm('Объединить с «'+other.subject+'»?')) return
+        if(!fresh&&key(row.subject)!==key(original.subject)) row.aliases.push(original.subject)
+        const next=normalPerson(other?combine(row,other):row,dir.people.filter(p=>p!==other))
+        await save(other?[next,{...other,deleted:true}]:[next])
+        finish('profiles')
+      },'sm-primary')
+    }
+    function profiles(){
+      reset()
+      dialog.querySelector('h2').textContent='Память чата'
+      tabs(true)
+      const input=field(body,'',()=>renderPeople(),'Поиск по имени или описанию')
+      const list=node(body,'div','','sm-grid')
+      function renderPeople(){
+        list.replaceChildren()
+        for(const p of state.records.filter(isPerson)){
+          if(!key([...names(p),p.text].join(' ')).includes(key(input.value))) continue
+          const card=node(list,'section')
+          node(card,'b',p.subject)
+          if(p.ignored){
+            node(card,'small','Не предлагать')
+            action('Снова предлагать',async()=>{await save([{...p,deleted:true}]);finish('profiles')},'',card)
+            continue
+          }
+          if(p.aliases.length) node(card,'small',p.aliases.join(', '))
+          if(p.text!==p.subject) node(card,'p',p.text)
+          const no=lines[state.pos.get(p.firstId)]?.no
+          if(no!=null) node(card,'small','Первое появление · №'+no)
+          if(state.stale.has(p.id)) node(card,'small','Исходная реплика изменилась. Карточка временно не участвует в ответах.')
+          const count=counts.get(p.id)||0
+          const controls=node(card,'div','','sm-row')
+          button(controls,'Изменить',()=>editProfile(p))
+          button(controls,'Факты · '+count,()=>{linked=p;filter='fact';person=query='';draw()})
+        }
+        if(!list.children.length) node(list,'p','Персонажей пока нет. Добавьте вручную или при проверке сводки.','sm-empty')
+      }
+      renderPeople()
+      button(footer,'+ Персонаж',()=>editProfile({...fact(),kind:'person',aliases:[]},true),'sm-primary')
     }
     const edit=(original,fresh=false)=>{
       reset()
@@ -284,7 +448,10 @@ export function library({state,lines,people,save,jump,range,trace,status,reindex
       if(row.quote) node(body,'small','Основание — «'+row.quote+'»')
       check(body,'Закрепить',row.pin,v=>row.pin=v)
       check(body,'Отключить',row.off,v=>row.off=v)
-      if(row.type==='fact') check(body,'В прошлом',row.past,v=>row.past=v)
+      if(row.type==='fact'){
+        check(body,'В прошлом',row.past,v=>row.past=v)
+        check(body,'Ошибочный факт',row.wrong,v=>row.wrong=v)
+      }
       if(!fresh) action('Удалить',async()=>{
         const msg=row.type==='episode'?'Удалить сводку и её факты? Реплики вернутся в прямую историю.':'Удалить факт из активной памяти?'
         if(!confirm(msg)) return
@@ -295,7 +462,7 @@ export function library({state,lines,people,save,jump,range,trace,status,reindex
       button(footer,'Назад',draw)
       action('Сохранить',async()=>{
         if(!row.text.trim()) throw Error('Заполните текст записи.')
-        await save([row])
+        await save([linkFact(row,dir)])
         finish('again')
       },'sm-primary')
     }
@@ -348,7 +515,7 @@ export function library({state,lines,people,save,jump,range,trace,status,reindex
       if(undo) node(body,'p','Будет восстановлено записей — '+undoCount+'. Обработанные сообщения снова свернутся согласно настройкам.')
       else{
         const episodes=records.filter(r=>r.type==='episode').length
-        const manual=records.filter(r=>r.type==='fact'&&!r.batch).length
+        const manual=records.filter(r=>r.type==='fact'&&!r.batch&&!r.audit).length
         node(body,'b','Сводок — '+episodes+' · фактов — '+(records.length-episodes)+', из них ручных — '+manual)
         node(body,'p','Из памяти текущего чата исчезнут все записи, включая закреплённые, отключённые и требующие проверки. Реплики из архива вернутся в переписку.')
         node(body,'small','Другие чаты и ветки сохранятся. Вы сможете отменить очистку до следующего изменения памяти. История версий останется в локальной базе.')
@@ -363,6 +530,14 @@ export function library({state,lines,people,save,jump,range,trace,status,reindex
       reset()
       dialog.querySelector('h2').textContent='Память чата'
       node(body,'small','Обработано '+state.covered.size+' из '+lines.length+' · сводок '+records.filter(r=>r.type==='episode').length+' · '+status())
+      tabs(false)
+      const tools=node(body,'div','','sm-tools')
+      button(tools,'Обновить факты',()=>finish('audit'))
+      if(undoRevision) action('Отменить ревизию',async()=>{
+        if(!confirm('Вернуть память к состоянию перед последней ревизией?')) return
+        await undoRevision();finish('again')
+      },'sm-link',tools)
+      if(linked) button(body,'Факты · '+linked.subject+'   ×',()=>{linked=null;draw()},'sm-link')
       if(undoCount) button(body,'Отменить очистку · '+undoCount,()=>confirmReset(true))
       if(state.stale.size){
         const warning=node(body,'div','','sm-change')
@@ -372,7 +547,7 @@ export function library({state,lines,people,save,jump,range,trace,status,reindex
       }
       const search=node(body,'div','','sm-tools')
       field(search,query,v=>{query=v;limit=40;render()},'Поиск по памяти')
-      choose(search,{all:'Все записи',fact:'Факты',episode:'Сводки',stale:'На проверке',pin:'Закреплённые',past:'В прошлом',off:'Отключённые'},filter,v=>{filter=v;limit=40;render()},'Фильтр записей')
+      choose(search,{all:'Все записи',fact:'Факты',episode:'Сводки',stale:'На проверке',pin:'Закреплённые',past:'В прошлом',wrong:'Ошибочные',off:'Отключённые'},filter,v=>{filter=v;limit=40;render()},'Фильтр записей')
       const who=node(body,'label','Чьи знания показать')
       choose(who,Object.fromEntries([['','Все персонажи'],...nameList.map(n=>[n,n])]),person,v=>{person=v;render()})
       const last=details(body,'Что попало в последний запрос')
@@ -391,12 +566,14 @@ export function library({state,lines,people,save,jump,range,trace,status,reindex
       },'',actions)
       node(searchTest,'small','Без генерации ответа. Если вы разрешили внешний поиск, текст отправится выбранному сервису.')
       const box=node(body,'div','','sm-grid')
-      if(records.length) button(body,'Очистить всю память чата',()=>confirmReset(false),'sm-danger')
+      if(state.records.length) button(body,'Очистить всю память чата',()=>confirmReset(false),'sm-danger')
       function render(){
         box.replaceChildren()
         const filtered=records.filter(r=>{
-          if(person&&r.known&&!r.known.some(k=>k.name===person&&!['unknown','not_known'].includes(k.mode))) return false
-          if(query&&![r.text,r.property,r.subject,kinds[r.kind]].join(' ').toLowerCase().includes(query.toLowerCase())) return false
+          if(linked&&(r.type!=='fact'||!dir.links(r).includes(linked.id))) return
+          if(person&&r.known&&!r.known.some(k=>(k.name===person||(dir.resolve(person)&&dir.resolve(person)===dir.resolve(k.name,k.personId)))&&!['unknown','not_known'].includes(k.mode))) return false
+          if(query&&![r.text,r.property,r.subject,kinds[r.kind],...dir.links(r).flatMap(id=>names(dir.byId.get(id)))].join(' ').toLowerCase().includes(query.toLowerCase())) return false
+          if(filter==='wrong') return r.wrong
           const past=r.past||state.ended.has(r.id)
           if(filter==='stale') return state.stale.has(r.id)
           return filter==='past'?past:filter==='off'?r.off:filter==='pin'?r.pin:filter==='all'||r.type===filter
@@ -405,13 +582,18 @@ export function library({state,lines,people,save,jump,range,trace,status,reindex
         for(const row of filtered.slice(0,limit)){
           const card=node(box,'section','','sm-fact')
           const past=row.past||state.ended.has(row.id)
-          const markers=[row.pin?'Закреплено':'',row.off?'Отключено':'',past?'В прошлом':'',row.type==='episode'?'Сводка':kinds[row.kind],row.subject,row.property].filter(Boolean)
+          const markers=[row.pin?'Закреплено':'',row.wrong?'Ошибочный':'',row.off?'Отключено':'',past?'В прошлом':'',row.type==='episode'?'Сводка':kinds[row.kind],row.subject,row.property].filter(Boolean)
           if(state.stale.has(row.id)) markers.unshift('На проверке')
           node(card,'b',markers.join(' · '))
           node(card,'p',row.text)
-          if(row.known) node(card,'small',row.known.map(k=>k.name+' — '+modes[k.mode].toLowerCase()).join(', ')||'Никто не знает')
+          const since=lines[state.pos.get(row.since||row.sources[0])]?.no
+          const successor=state.successor.get(row.id)
+          const until=lines[state.pos.get(row.until||successor?.since||successor?.sources[0])]?.no
+          if(row.type==='fact'&&(since!=null||until!=null)) node(card,'small',[since!=null?'С №'+since:'',until!=null?'до №'+until:''].filter(Boolean).join(' '))
+          if(row.known) node(card,'small',row.known.map(k=>(dir.resolve(k.name,k.personId)?.subject||k.name)+' — '+modes[k.mode].toLowerCase()+(state.pos.has(k.since)?' с №'+lines[state.pos.get(k.since)].no:'')).join(', ')||'Никто не знает')
           const controls=node(card,'div','','sm-row')
           button(controls,'Изменить',()=>edit(row))
+          showHistory(card,row)
           const sources=row.sources.length?row.sources:state.episodes.find(e=>e.id===row.batch)?.sources
           if(state.stale.has(row.id)){
             if(row.type==='episode') button(controls,'Проверить',()=>checkSources(row),'sm-link')
@@ -424,6 +606,6 @@ export function library({state,lines,people,save,jump,range,trace,status,reindex
       button(footer,'Настройки',()=>finish('settings'))
       button(footer,'Сводка',()=>finish('digest'),'sm-primary')
     }
-    draw()
+    if(showPeople) profiles();else draw()
   })
 }

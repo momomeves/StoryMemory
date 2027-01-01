@@ -1,10 +1,16 @@
-import {defaults,stamp,transcript,projection,rangeFor,previous,requestFor,parseDraft,accepted,material,collect,archived,updateHidden,clearedRows,resetRows} from './memory.js'
-import {setup,settings,review,approve,library,node,button,isOpen,dismiss} from './interface.js'
+import {planAudit,parseAudit,prepareAudit,undoAudit} from './audit.js'
+import {exclusions} from './people.js'
+import {originalPrompt,defaults,stamp,transcript,projection,rangeFor,previous,requestFor,parseDraft,accepted,material,collect,archived,updateHidden,clearedRows,resetRows} from './memory.js'
+import {auditReview,approveAudit,setup,settings,review,approve,library,node,button,isOpen,dismiss} from './interface.js'
 import {provider,permitted,queryVectors,sync} from './vectors.js'
 
 const context=()=>SillyTavern.getContext()
 const KEY='storyMemory',TAG='storymemory_recall'
-const cfg=()=>({...defaults,...context().extensionSettings[KEY]})
+function cfg(){
+  const cfg={...defaults,...context().extensionSettings[KEY]}
+  if(cfg.prompt===originalPrompt) cfg.prompt=defaults.prompt
+  return cfg
+}
 const warning=e=>toastr.warning(e instanceof Error?e.message:String(e),'StoryMemory')
 const notify=msg=>{if(cfg().notify) toastr.info(msg,'StoryMemory')}
 let active=false,panel,indicator,command,autoTimer,work,trace,epoch=0,moduleReady=false
@@ -57,7 +63,7 @@ async function read(swipe=false){
     undo:clearedRows(data.rows,local.id,data.rev),
     signature:signature(lines),actor:actor(ctx),config:cfg()}
 }
-const vectorPool=doc=>material(doc.state,doc.lines,doc.actor,doc.config)
+const vectorPool=doc=>material(doc.state,doc.lines,doc.actor,doc.config,true)
 async function indexChat(doc,force=false,report=()=>{}){
   guard(doc)
   const ctx=context(),p=provider(ctx)
@@ -200,6 +206,8 @@ async function digest(arg='',automatic=false) {
       if(selected.length<c.interval) return ''
       selected=selected.slice(0,c.interval)
     }
+    const blocked=await exclusions(context(),c,state.dir)
+    guard(doc)
     const prior=previous(state,selected)
     const request=requestFor(selected,prior,c,doc.actor)
     // The active ST tokenizer may be remote. Estimate locally until the user approves.
@@ -221,7 +229,7 @@ async function digest(arg='',automatic=false) {
       try{
         const answer=await ctx.generateRaw({...request,trimNames:false,responseLength:2200})
         guard(doc)
-        draft=parseDraft(answer,selected,prior,c)
+        draft=parseDraft(answer,selected,prior,c,state.dir,blocked)
       }catch(err){
         if(!same(id)) break
         guard(doc)
@@ -229,10 +237,10 @@ async function digest(arg='',automatic=false) {
         retry=true
         continue
       }
-      if(!c.preview&&!draft.facts.some(f=>f.proposal)){
+      if(!c.preview&&!draft.people.length&&!draft.facts.some(f=>f.proposal)){
         await save(doc,accepted(draft));waiting.delete(id);break
       }
-      const result=await review(draft,range+' · ≈ '+estimate.toLocaleString('ru-RU')+' входных токенов',chars(ctx),rows=>save(doc,rows))
+      const result=await review(draft,range+' · ≈ '+estimate.toLocaleString('ru-RU')+' входных токенов',[...new Set([...chars(ctx),...state.dir.visible.map(p=>p.subject)])],rows=>save(doc,rows))
       if(result==='retry'){retry=true;continue}
       if(result==='saved') waiting.delete(id)
       else if(automatic) waiting.add(id)
@@ -242,6 +250,38 @@ async function digest(arg='',automatic=false) {
     if(!automatic||doc&&doc.lines.length&&!String(err.message).startsWith('Нет новых')) warning(err)
   }finally{if(work===token)work=null}
   return ''
+}
+async function audit(doc){
+  if(work||isOpen()||context().isGenerating()) throw Error('Дождитесь окончания генерации.')
+  const token=work={}
+  clearTimeout(autoTimer)
+  try{
+    guard(doc)
+    const model=modelLabel(context())
+    const ctx=context()
+    const blocked=await exclusions(ctx,doc.config,doc.state.dir)
+    guard(doc)
+    const plan=planAudit(doc,ctx.maxContext??ctx.chatCompletionSettings?.openai_max_context,blocked)
+    if(!await approveAudit(plan,model)) return
+    const changes=new Map()
+    let skipped=0
+    for(const [i,page] of plan.pages.entries()){
+      guard(doc)
+      if(context().isGenerating()||modelLabel(context())!==model||work!==token)
+        throw Error('Модель или чат изменились. Проверка остановлена.')
+      notify('Проверяю память · '+(i+1)+' из '+plan.pages.length)
+      const answer=await context().generateRaw({systemPrompt:page.systemPrompt,prompt:page.prompt,trimNames:false,responseLength:2200})
+      guard(doc)
+      const result=parseAudit(answer,plan,page)
+      skipped+=result.skipped
+      for(const c of result.out){
+        const ids=c.old.map(r=>r.id).sort()
+        changes.set(stamp([c.op,ids,ids.length?null:(c.row.subject||'')+c.row.text]),c)
+      }
+    }
+    const list=[...changes.values()]
+    await auditReview(plan,list,skipped,()=>save(doc,prepareAudit(doc,list)))
+  }finally{if(work===token) work=null}
 }
 async function configure(){
   const local=scope()
@@ -301,11 +341,13 @@ async function openLibrary(){
       if(!saving&&!context().isGenerating()) await applyArchive(doc)
       if(!same(id)) return
       const range=ids=>[...new Set([ids[0],ids.at(-1)])].map(key=>lines[state.pos.get(key)]?.no).join('–')
-      next=await library({state,lines,people:chars(context()),range,save:rows=>save(doc,rows),
+      const rollback=undoAudit(doc)
+      next=await library({state,lines,showPeople:next==='profiles',undoRevision:rollback.length?()=>save(doc,rollback):null,people:chars(context()),range,save:rows=>save(doc,rows),
         undoCount:doc.undo.length,resetMemory:undo=>save(doc,resetRows(doc,undo),undo?'restore':'clear'),
         trace:trace?.id===id?trace:null,status:()=>vectorLabel(id),jump:key=>jump(doc,key),
         probe:q=>{guard(doc);return lookup(doc,q)},reindex:fn=>indexChat(doc,true,fn)})
-    }while(next==='again')
+      if(next==='audit'){await audit(doc);if(!same(id))return;next='again'}
+    }while(next==='again'||next==='profiles')
     if(next==='settings') await configure()
     if(next==='digest') await digest()
   }catch(e){warning(e)}
@@ -331,7 +373,7 @@ function filterWorkingCopy(chat,lines,removed){
 async function intercept(chat,_size,_abort,type){
   clear()
   trace=null
-  if(!active||!scope()||!cfg().recall||['quiet','impersonate'].includes(type)) return
+  if(work||!active||!scope()||!cfg().recall||['quiet','impersonate'].includes(type)) return
   const id=scope().id
   try{
     const doc=await read(type==='swipe')

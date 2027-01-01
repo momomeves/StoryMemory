@@ -71,6 +71,8 @@ dialog.sm-dialog{
   .sm-dialog .sm-meta select{width:100%}
 }
 .sm-dialog .sm-report:not(:empty){display:grid;gap:6px;overflow-wrap:anywhere}
+.sm-dialog .sm-tabs{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.sm-dialog .sm-tabs button{width:100%;padding:8px 4px}
 .sm-dialog .sm-report b{margin-top:5px}
 .sm-dialog .sm-danger{border-color:#b4877a}
 #chat .mes.sm-folded:not(.sm-fold-start){display:none!important}
