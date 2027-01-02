@@ -2,7 +2,8 @@ import {episodeMap,archiveGroups,titleOf} from './episodes.js'
 import {planAudit,parseAudit,prepareAudit,undoAudit} from './audit.js'
 import {exclusions} from './people.js'
 import {originalPrompt,defaults,stamp,transcript,projection,rangeFor,previous,requestFor,parseDraft,accepted,material,collect,archived,updateHidden,clearedRows,resetRows} from './memory.js'
-import {quickMenu,auditReview,approveAudit,setup,settings,review,approve,library,node,button,isOpen,dismiss} from './interface.js'
+import {analyzer,analyze} from './connections.js'
+import {chooseRange,auditReview,approveAudit,setup,settings,review,approve,library,node,button,isOpen,dismiss} from './interface.js'
 import {provider,permitted,queryVectors,sync} from './vectors.js'
 
 const context=()=>SillyTavern.getContext()
@@ -17,6 +18,7 @@ const notify=msg=>{if(cfg().notify) toastr.info(msg,'StoryMemory')}
 let active=false,panel,indicator,command,autoTimer,work,trace,epoch=0,moduleReady=false
 let bulkReset=false,archiveTimer,archivePass=0,saving=false,observer
 const opened=new Set()
+const views=new Map()
 let chapters=new Map(),archiveId,wand,shortcut,menuObserver
 const waiting=new Set(),handlers=[],indexStatus=new Map()
 const clear=()=>context().setExtensionPrompt(TAG,'',1,1,false,0)
@@ -68,11 +70,11 @@ async function read(swipe=false){
 const vectorPool=(doc,report)=>material(doc.state,doc.lines,doc.actor,{
   ...doc.config,shareSummaries:doc.config.sharedChats?.[doc.id]===true,
 },true,report)
-async function indexChat(doc,force=false,report=()=>{}){
+async function indexChat(doc,force=false,report=()=>{},manual=false){
   guard(doc)
-  const ctx=context(),p=provider(ctx)
+  const ctx=context(),p=provider(ctx,doc.config,doc.id)
   if(!permitted(p,doc.config,doc.id)){
-    if(force) throw Error('Проверьте источник Vector Storage, переключатель векторов и согласие в настройках.')
+    if(force||manual) throw Error('Проверьте источник эмбеддингов, переключатель векторов и согласие в настройках StoryMemory.')
     return
   }
   try{
@@ -82,13 +84,13 @@ async function indexChat(doc,force=false,report=()=>{}){
       report(n,total)
     },force,()=>{
       const current=cfg()
-      return same(doc.id)&&epoch===doc.epoch&&permitted(provider(context()),current,doc.id)&&
+      return same(doc.id)&&epoch===doc.epoch&&provider(context(),current,doc.id).key===p.key&&permitted(p,current,doc.id)&&
         current.sharedChats?.[doc.id]===doc.config.sharedChats?.[doc.id]&&current.archive===doc.config.archive
     })
   }catch(e){
     indexStatus.set(doc.id,'Векторы недоступны · поиск по словам')
     if(same(doc.id)) showStatus()
-    if(force) throw e
+    if(force||manual) throw e
   }
 }
 // The archive is a presentation layer. Opening it never toggles is_system.
@@ -223,12 +225,7 @@ async function save(doc,rows,operation='commit'){
     void indexChat(updated).catch(()=>{})
   }finally{saving=false}
 }
-function modelLabel(ctx){
-  const chat=ctx.chatCompletionSettings
-  const providerName=ctx.customProviders?.active?.()||chat?.chat_completion_source
-  return ctx.mainApi==='openai'?[providerName,chat?.chat_completion_source==='custom'?chat.custom_model:ctx.getChatCompletionModel?.()].filter(Boolean).join(' · ')||'Chat Completion':ctx.mainApi
-}
-async function digest(arg='',automatic=false) {
+async function digest(arg='',automatic=false,pick=false) {
   if(isOpen()||work) {if(!automatic) warning('Завершите текущую проверку.');return ''}
   const token=work={}
   clearTimeout(autoTimer)
@@ -238,6 +235,11 @@ async function digest(arg='',automatic=false) {
     doc=await read()
     const {id,config:c,state,lines}=doc
     if(automatic&&(waiting.has(id)||c.mode!=='auto')) return ''
+    if(pick){
+      arg=await chooseRange(lines,state,command?.name)
+      if(!arg) return ''
+      guard(doc)
+    }
     let selected=rangeFor(arg,lines,state)
     if(automatic){
       if(selected.length<c.interval) return ''
@@ -250,7 +252,8 @@ async function digest(arg='',automatic=false) {
     // The active ST tokenizer may be remote. Estimate locally until the user approves.
     const estimate=Math.ceil(Array.from(request.systemPrompt+'\n'+request.prompt).length/2.5)
     const range='Сообщения №'+selected[0].no+'–'+selected.at(-1).no+' · '+selected.length+' шт.'
-    const model=modelLabel(context())
+    const target=analyzer(context(),c,id)
+    const model=target.label
     let retry=false
     while(work===token){
       guard(doc)
@@ -260,17 +263,17 @@ async function digest(arg='',automatic=false) {
       }
       guard(doc)
       const ctx=context()
-      if(ctx.isGenerating()||modelLabel(ctx)!==model) throw Error('Подключение изменилось или модель занята. Повторите команду.')
+      if(ctx.isGenerating()||analyzer(ctx,cfg(),id).key!==target.key) throw Error('Подключение изменилось или модель занята. Повторите команду.')
       notify('Создаю сводку · '+range)
       let draft
       try{
-        const answer=await ctx.generateRaw({...request,trimNames:false,responseLength:2200})
+        const answer=await analyze(ctx,cfg(),id,target,request)
         guard(doc)
         draft=parseDraft(answer,selected,prior,c,state.dir,blocked)
       }catch(err){
         if(!same(id)) break
         guard(doc)
-        warning('Не удалось получить сводку в ожидаемом формате. Память не изменилась.')
+        warning('Не удалось получить сводку. Проверьте профиль и формат ответа. Память не изменилась.')
         retry=true
         continue
       }
@@ -288,13 +291,14 @@ async function digest(arg='',automatic=false) {
   }finally{if(work===token)work=null}
   return ''
 }
+// Full audits are parked until the request budget is redesigned. No UI entry point.
 async function audit(doc){
   if(work||isOpen()||context().isGenerating()) throw Error('Дождитесь окончания генерации.')
   const token=work={}
   clearTimeout(autoTimer)
   try{
     guard(doc)
-    const model=modelLabel(context())
+    const target=analyzer(context(),doc.config,doc.id),model=target.label
     const ctx=context()
     const blocked=await exclusions(ctx,doc.config,doc.state.dir)
     guard(doc)
@@ -304,10 +308,10 @@ async function audit(doc){
     let skipped=0
     for(const [i,page] of plan.pages.entries()){
       guard(doc)
-      if(context().isGenerating()||modelLabel(context())!==model||work!==token)
+      if(context().isGenerating()||analyzer(context(),cfg(),doc.id).key!==target.key||work!==token)
         throw Error('Модель или чат изменились. Проверка остановлена.')
       notify('Проверяю память · '+(i+1)+' из '+plan.pages.length)
-      const answer=await context().generateRaw({systemPrompt:page.systemPrompt,prompt:page.prompt,trimNames:false,responseLength:2200})
+      const answer=await analyze(context(),cfg(),doc.id,target,{systemPrompt:page.systemPrompt,prompt:page.prompt})
       guard(doc)
       const result=parseAudit(answer,plan,page)
       skipped+=result.skipped
@@ -320,25 +324,33 @@ async function audit(doc){
     await auditReview(plan,list,skipped,()=>save(doc,prepareAudit(doc,list)))
   }finally{if(work===token) work=null}
 }
-async function configure(){
+async function configure(returnToLibrary=false){
   const local=scope()
   const result=await settings(cfg(),context(),local?.id,async value=>{
     const ctx=context()
+    if(local&&!same(local.id)) throw Error('Чат сменился. Откройте настройки снова.')
+    const before=cfg(),key=local?.id
+    const oldSource=provider(ctx,before,key)
+    const previous=local&&moduleReady?await read():null
+    if(previous) guard(previous)
     ctx.extensionSettings[KEY]=value
     ctx.saveSettingsDebounced()
     clear()
     trace=null
-    if(local&&same(local.id)){
+    if(previous&&same(local.id)){
       waiting.delete(local.id)
       indexStatus.delete(local.id)
-      const doc=await read()
+      const doc={...previous,config:cfg()}
       await applyArchive(doc)
-      void indexChat(doc).catch(()=>{})
+      const source=provider(ctx,doc.config,key)
+      // Opening settings must not install a local model or start a paid rebuild.
+      if(!source.local&&source.key===oldSource.key&&permitted(oldSource,before,key)&&
+         (before.archive!==value.archive||before.sharedChats?.[key]!==value.sharedChats?.[key])) void indexChat(doc).catch(()=>{})
     }
     showStatus()
     schedule()
   },command?.name)
-  if(result==='again'||result==='profiles') return openLibrary(result)
+  if(returnToLibrary===true&&local&&same(local.id)&&result!=='dismiss') return openLibrary()
 }
 async function lookup(doc,query,progress){
   const summaryCheck=progress?[]:undefined
@@ -348,7 +360,7 @@ async function lookup(doc,query,progress){
     progress,
     onIndex:ids=>{indexed=ids},
     stillAllowed:key=>{
-      const p=provider(context())
+      const p=provider(context(),cfg(),doc.id)
       return same(doc.id)&&doc.epoch===epoch&&p.key===key&&permitted(p,cfg(),doc.id)
     },
   }:undefined)
@@ -370,6 +382,11 @@ async function lookup(doc,query,progress){
     for(const ep of summaryCheck) ep.omitted=selected.omitted.get(ep.id)||'Нет подходящего совпадения'
     selected.summaryCheck=summaryCheck
     selected.archiveCount=archive.size
+  }
+  if(same(doc.id)&&doc.epoch===epoch){
+    indexStatus.set(doc.id,res.mode.includes('недоступны')?'Последний поиск · ошибка векторов':
+      res.mode.includes('смыслу')||res.mode.includes('векторы доступны')?'Последний поиск · векторы доступны':'Последний поиск · по словам')
+    showStatus()
   }
   return {...selected,mode:res.mode,notes:res.notes,id:doc.id}
 }
@@ -395,11 +412,11 @@ async function jump(doc,id){
   target.animate?.([{outline:'2px solid #87bf97'},{outline:'2px solid transparent'}],{duration:2000})
 }
 function vectorLabel(id){
-  const source=provider(context())
+  const source=provider(context(),cfg(),id)
   if(!cfg().vectors) return 'векторы отключены'
   if(!source.available) return 'поиск по словам'
   if(!permitted(source,cfg(),id)) return 'ожидается согласие на векторы'
-  return indexStatus.get(id)||'Vector Storage · '+source.label
+  return source.label+' · '+(indexStatus.get(id)||'поиск ещё не проверен')
 }
 async function openLibrary(start='again',episodeId){
   if(work||isOpen()) return
@@ -412,14 +429,17 @@ async function openLibrary(start='again',episodeId){
       if(!same(id)) return
       const range=ids=>[...new Set([ids[0],ids.at(-1)])].map(key=>lines[state.pos.get(key)]?.no).join('–')
       const rollback=undoAudit(doc)
-      next=await library({state,lines,episodeId:next==='episode'?episodeId:null,showPeople:next==='profiles',undoRevision:rollback.length?()=>save(doc,rollback):null,people:chars(context()),range,save:rows=>save(doc,rows),
+      if(!views.has(id)) views.set(id,{})
+      const view=views.get(id)
+      if(next==='profiles') view.tab='people'
+      next=await library({state,lines,view,episodeId:next==='episode'?episodeId:null,undoRevision:rollback.length?()=>save(doc,rollback):null,people:chars(context()),range,save:rows=>save(doc,rows),
         undoCount:doc.undo.length,resetMemory:undo=>save(doc,resetRows(doc,undo),undo?'restore':'clear'),
         trace:trace?.id===id?trace:null,status:()=>vectorLabel(id),jump:key=>jump(doc,key),
-        probe:(q,progress)=>{guard(doc);return lookup(doc,q,progress)},reindex:fn=>indexChat(doc,true,fn)})
-      if(next==='audit'){await audit(doc);if(!same(id))return;next='again'}
+        probe:(q,progress)=>{guard(doc);return lookup(doc,q,progress)},reindex:(fn,force=false)=>indexChat(doc,force,fn,true)})
+      if(!same(id)||doc.epoch!==epoch) return
     }while(next==='again'||next==='profiles')
-    if(next==='settings') await configure()
-    if(next==='digest') await digest()
+    if(next==='settings') await configure(true)
+    if(next==='digest') await digest('',false,true)
   }catch(e){warning(e)}
 }
 function filterWorkingCopy(chat,lines,removed){
@@ -475,6 +495,7 @@ function showStatus(){
 function switchChat(){
   epoch++
   opened.clear()
+  views.clear()
   chapters.clear()
   archiveId=null
   paintArchive()
@@ -491,23 +512,11 @@ function watch(key,fn){
   const ctx=context(),event=ctx.eventTypes[key]
   if(event){ctx.eventSource.on(event,fn);handlers.push([event,fn])}
 }
-async function openQuick(){
-  if(work||isOpen()) return
-  const go=await quickMenu()
-  if(!active||!go) return
-  if(go==='settings') return configure()
-  if(go==='digest') return digest()
-  if(go==='audit'){
-    try{await audit(await read())}catch(e){warning(e)}
-    return
-  }
-  return openLibrary(go)
-}
 function attachWand(){
   const menu=document.querySelector('#extensionsMenu')
   if(!menu||!active||wand?.isConnected) return
   menuObserver?.disconnect()
-  wand=button(menu,'',openQuick,'list-group-item flex-container flexGap5 interactable sm-wand')
+  wand=button(menu,'',()=>openLibrary(),'list-group-item flex-container flexGap5 interactable sm-wand')
   node(wand,'i','','fa-solid fa-book-open extensionsMenuExtensionButton')
   node(wand,'span','StoryMemory')
 }
@@ -536,9 +545,9 @@ export function activate(){
   const content=node(panel,'div','','inline-drawer-content')
   indicator=node(content,'small','Проверка локальной базы…')
   const buttons=node(content,'div','','sm-buttons')
-  button(buttons,'Память чата',openLibrary,'menu_button')
-  button(buttons,'Сводка',()=>digest(),'menu_button')
-  button(buttons,'Настройки',configure,'menu_button')
+  button(buttons,'Память чата',()=>openLibrary(),'menu_button')
+  button(buttons,'Сводка',()=>digest('',false,true),'menu_button')
+  button(buttons,'Настройки',()=>configure(),'menu_button')
   const help=node(content,'small')
   register()
   attachWand()

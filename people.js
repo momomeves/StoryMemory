@@ -21,17 +21,21 @@ export function directory(records){
     const p=id?byId.get(id):find(name)
     return p&&!p.ignored?p:undefined
   }
-  function links(r){
+  function about(r){
     const text=words([r.subject,r.text].join(' '))
-    const ids=new Set((r.people||[]).map(id=>byId.get(id)?.id).filter(Boolean))
+    const ids=new Set()
     for(const p of visible) if(names(p).some(n=>find(n)===p&&mentions(text,n))) ids.add(p.id)
+    return [...ids]
+  }
+  function links(r){
+    const ids=new Set([...(r.people||[]).map(id=>byId.get(id)?.id).filter(Boolean),...about(r)])
     for(const k of r.known||[]){
       const p=resolve(k.name,k.personId)
       if(p) ids.add(p.id)
     }
     return [...ids]
   }
-  return {people,visible,find,byId,links,resolve}
+  return {people,visible,find,byId,about,links,resolve}
 }
 
 export function linkFact(row,dir){

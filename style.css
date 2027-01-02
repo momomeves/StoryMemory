@@ -3,11 +3,16 @@
 .sm-panel small{display:block;opacity:.86;line-height:1.45;margin:6px 0}
 .sm-panel [hidden]{display:none!important}
 dialog.sm-dialog{
-  --paper:#f8f3e5;--ink:#33392f;--sub:#626b59;--line:#d3cbb6;--field:#fffdf6;--leaf:#425f4b;
+  --paper:var(--sm-paper,#f8f3e5);--ink:var(--sm-ink,#33392f);--leaf:var(--sm-leaf,#425f4b);
+  --field:color-mix(in srgb,var(--paper) 95%,var(--ink));
+  --line:color-mix(in srgb,var(--ink) 23%,var(--paper));
+  --sub:color-mix(in srgb,var(--ink) 81%,var(--paper));
+  --wash:color-mix(in srgb,var(--leaf) 12%,var(--paper));
+  --bad:color-mix(in srgb,var(--ink) 66%,#e0473f);
   color-scheme:light;box-sizing:border-box;position:fixed;inset:0;margin:auto;padding:0;
-  background:linear-gradient(135deg,#fcf8ed,#f2ecda);color:var(--ink);
+  background:var(--paper);color:var(--ink);
   width:min(660px,96vw);max-width:96vw;max-height:92dvh;border:1px solid var(--line);border-radius:16px;
-  box-shadow:0 20px 70px #0006;font:400 16px/1.48 system-ui,sans-serif;overflow:hidden;text-align:left;text-shadow:none;
+  box-shadow:0 20px 70px #0006;font:400 14px/1.45 var(--mainFontFamily,system-ui),sans-serif;overflow:hidden;text-align:left;text-shadow:none;
 }
 .sm-dialog[open]{display:flex;flex-direction:column}
 .sm-dialog::backdrop{background:rgb(10 15 13 / .58);backdrop-filter:blur(3px)}
@@ -15,18 +20,18 @@ dialog.sm-dialog{
 .sm-dialog header,.sm-dialog footer,.sm-dialog .sm-row,.sm-dialog .sm-meta,.sm-dialog .sm-tools{display:flex;align-items:center;gap:10px}
 .sm-dialog header,.sm-dialog footer{flex:none;padding:17px 20px}
 .sm-dialog header{justify-content:space-between;padding-bottom:12px}
-.sm-dialog footer{flex-wrap:wrap;justify-content:flex-end;box-shadow:0 -1px 0 #9c94642b}
-.sm-dialog h2{color:var(--ink);font:600 clamp(21px,4.2vw,27px)/1.22 system-ui;margin:0}
-.sm-dialog .sm-body{min-height:0;overflow:auto;overscroll-behavior:contain;padding:4px 20px 18px;scrollbar-color:#b9b19e transparent}
+.sm-dialog footer{flex-wrap:wrap;justify-content:flex-end;box-shadow:0 -1px 0 var(--line)}
+.sm-dialog h2{color:var(--ink);font:600 clamp(18px,4.2vw,21px)/1.22 system-ui;margin:0}
+.sm-dialog .sm-body{min-height:0;overflow:auto;overscroll-behavior:contain;padding:4px 20px 18px;scrollbar-color:#80808080 transparent}
 .sm-dialog .sm-body,.sm-dialog .sm-grid,.sm-dialog section,.sm-dialog label{display:grid;grid-template-columns:minmax(0,1fr);gap:13px;align-content:start}
 .sm-dialog .sm-body{grid-auto-rows:max-content}
 .sm-dialog label{gap:6px;font-weight:400}
 .sm-dialog p,.sm-dialog small,.sm-dialog summary,.sm-dialog b{margin:0;overflow-wrap:anywhere;white-space:pre-wrap}
-.sm-dialog small{font-size:14px;line-height:1.5;color:var(--sub);opacity:1}
+.sm-dialog small{font-size:13px;line-height:1.5;color:var(--sub);opacity:1}
 .sm-dialog select{appearance:auto}
-.sm-dialog .sm-error:not(:empty){padding:8px 20px 10px;color:#903822;font-size:14px;max-height:16dvh;overflow:auto}
-.sm-dialog section{padding:12px;border:1px solid var(--line);border-radius:12px;gap:9px;background:#fffcf433}
-.sm-dialog .sm-change{background:#e8e7d4;border-inline-start:3px solid var(--leaf);padding:10px;display:grid;gap:8px}
+.sm-dialog .sm-error:not(:empty){padding:8px 20px 10px;color:var(--bad);font-size:13px;max-height:16dvh;overflow:auto}
+.sm-dialog section{padding:12px;border:1px solid var(--line);border-radius:12px;gap:9px;background:var(--field)}
+.sm-dialog .sm-change{background:var(--wash);border-inline-start:3px solid var(--leaf);padding:10px;display:grid;gap:8px}
 .sm-dialog .sm-row{align-items:flex-start}
 .sm-dialog .sm-meta,.sm-dialog .sm-tools{flex-wrap:wrap;align-items:baseline}
 .sm-dialog .sm-meta details{flex:1 1 175px}
@@ -35,35 +40,35 @@ dialog.sm-dialog{
 .sm-dialog .sm-tools input{flex:2 1 165px}
 .sm-dialog .sm-tools select{flex:1 1 135px}
 .sm-dialog details{display:block}
-.sm-dialog summary{cursor:pointer;list-style:revert;font-size:15px;display:list-item;padding:4px 0}
+.sm-dialog summary{cursor:pointer;list-style:revert;font-size:13px;display:list-item;padding:4px 0}
 .sm-dialog details>*:not(summary){margin-top:9px}
 .sm-dialog textarea,.sm-dialog select,.sm-dialog input:not([type=checkbox],[type=range]),.sm-dialog button{
-  margin:0;padding:9px 11px;background:var(--field);color:var(--ink);border:1px solid #c8c0ab;border-radius:8px;box-shadow:none;
-  font:inherit;font-size:16px;line-height:1.45;height:auto;width:100%;min-height:42px;max-width:100%;
+  margin:0;padding:9px 11px;background:var(--field);color:var(--ink);border:1px solid var(--line);border-radius:8px;box-shadow:none;
+  font:inherit;font-size:14px;line-height:1.45;height:auto;width:100%;min-height:42px;max-width:100%;
 }
 .sm-dialog textarea{resize:vertical;max-height:45dvh;white-space:pre-wrap}
 .sm-dialog .sm-x{width:40px;flex:none;padding:4px;font-size:20px;align-self:start}
-.sm-dialog button{cursor:pointer;background:#faf7ec;width:auto;justify-self:start;white-space:normal;transition:background .15s}
-.sm-dialog button:hover{background:#eee9d9}
-.sm-dialog button.sm-primary{background:var(--leaf);border-color:var(--leaf);color:#fff;font-weight:650}
-.sm-dialog button.sm-primary:hover{background:#33523f}
+.sm-dialog button{cursor:pointer;background:var(--field);width:auto;justify-self:start;white-space:normal;transition:background .15s}
+.sm-dialog button:hover{background:var(--wash)}
+.sm-dialog button.sm-primary{background:var(--leaf);border-color:var(--leaf);color:var(--sm-onleaf,#fff);font-weight:650}
+.sm-dialog button.sm-primary:hover{background:var(--leaf);filter:brightness(.93)}
 .sm-dialog button:disabled{opacity:.55;cursor:wait}
-.sm-dialog :focus-visible{outline:2px solid #5b8674;outline-offset:1px}
+.sm-dialog :focus-visible{outline:2px solid var(--leaf);outline-offset:1px}
 .sm-dialog .sm-left{margin-right:auto}
-.sm-dialog .sm-danger{color:#8f392d}
-.sm-dialog .sm-reset,.sm-dialog .sm-link{background:transparent;border:0;color:var(--leaf);padding:6px}
+.sm-dialog .sm-danger{color:var(--bad)}
+.sm-dialog .sm-link{background:transparent;border:0;color:var(--leaf);padding:6px}
 .sm-dialog label.sm-check{display:flex;align-items:center;gap:10px;cursor:pointer}
 .sm-dialog .sm-check input{width:17px;height:17px;flex:none;margin:0;appearance:auto;accent-color:var(--leaf)}
-.sm-dialog .sm-slider{display:grid;grid-template-columns:minmax(65px,1.6fr) minmax(74px,1fr) 32px;align-items:center;gap:10px}
-.sm-dialog .sm-slider input[type=number]{text-align:right}
-.sm-dialog .sm-slider input[type=range]{width:100%;margin:0;appearance:auto;accent-color:var(--leaf);padding:0;background:transparent;box-shadow:none}
+
+
+
 .sm-dialog .sm-empty{padding:20px 6px;text-align:center;color:var(--sub)}
 @media(max-width:520px){
-  dialog.sm-dialog{max-height:95dvh;width:96vw;font-size:15px}
+  dialog.sm-dialog{max-height:95dvh;width:96vw;font-size:14px}
   .sm-dialog .sm-body{padding:3px 13px 15px}
   .sm-dialog header,.sm-dialog footer{padding:12px 13px;gap:7px}
   .sm-dialog footer{padding-bottom:max(12px,env(safe-area-inset-bottom))}
-  .sm-dialog footer button,.sm-dialog .sm-row button{font-size:14px;padding:8px}
+  .sm-dialog footer button,.sm-dialog .sm-row button{font-size:13px;padding:8px}
   .sm-dialog footer .sm-left:not(.sm-danger):first-child:nth-last-child(3){margin-right:auto}
   .sm-dialog section{padding:10px}
   .sm-dialog .sm-meta{gap:4px}
@@ -71,11 +76,11 @@ dialog.sm-dialog{
   .sm-dialog .sm-meta select{width:100%}
 }
 .sm-dialog .sm-report:not(:empty){display:grid;gap:6px;overflow-wrap:anywhere}
-.sm-dialog .sm-tabs{display:grid;grid-template-columns:auto 1fr auto;gap:6px}
+.sm-dialog .sm-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
 .sm-dialog .sm-tabs button{width:100%;padding:8px 4px}
 .sm-dialog .sm-report b{margin-top:5px}
 .sm-dialog .sm-report details>b,.sm-dialog .sm-report details>small{display:block}
-.sm-dialog .sm-danger{border-color:#b4877a}
+.sm-dialog .sm-danger{border-color:var(--bad)}
 #chat .mes.sm-folded:not(.sm-fold-start){display:none!important}
 /* #chat is a column flexbox. A collapsed message must keep the full height
    of its controls even when long messages fill the viewport. */
@@ -92,7 +97,7 @@ dialog.sm-dialog{
 #chat .mes .sm-unfold{display:flex!important;flex-direction:row;align-items:stretch;box-sizing:border-box;
   width:min(100%,520px);min-width:0;min-height:46px;height:auto;margin:0 auto;
   background:var(--SmartThemeBlurTintColor,#222);border:1px solid var(--SmartThemeBorderColor,#8888);
-  color:var(--SmartThemeBodyColor,#eee);border-radius:12px;overflow:hidden;font:inherit;font-size:14px}
+  color:var(--SmartThemeBodyColor,#eee);border-radius:12px;overflow:hidden;font:inherit;font-size:13px}
 #chat .mes .sm-unfold button{color:inherit;background:transparent;cursor:pointer;min-height:44px;margin:0;
   display:flex!important;box-sizing:border-box;align-items:center;gap:8px;font:inherit;text-align:left;border:0;padding:7px 10px}
 #chat .mes .sm-unfold .sm-expand{flex:1;min-width:0}
@@ -106,11 +111,70 @@ dialog.sm-dialog{
 .sm-dialog .sm-tabs button{font-size:clamp(12px,3.55vw,15px);padding:7px 3px}
 .sm-dialog .sm-source-list{display:flex;align-items:center;gap:3px;flex-wrap:wrap}
 .sm-dialog .sm-source-list button{min-height:34px;padding:3px 6px}
-.sm-dialog .sm-menu button{width:100%;text-align:left}
-.sm-dialog .sm-menu{gap:7px}
+
+
 .sm-dialog .sm-tabs{gap:5px}
 .sm-dialog .sm-tabs button{white-space:nowrap}
 @media(max-width:365px){
   .sm-dialog .sm-tabs button{font-size:12px;padding-inline:2px;letter-spacing:-.2px}
 }
 #extensionsMenu .sm-wand{font:inherit;color:inherit;background:transparent;border:0;width:100%;cursor:pointer}
+
+/* Navigation stays outside the scrolling results. */
+.sm-dialog [hidden]{display:none!important}
+.sm-dialog header{gap:6px;padding:10px 14px 6px}
+.sm-dialog header h2{flex:1;overflow-wrap:anywhere;max-height:17dvh;overflow:auto}
+.sm-dialog .sm-nav{flex:none;padding:0 14px 9px;border-bottom:1px solid var(--line);display:grid;gap:7px}
+.sm-dialog .sm-nav:empty{display:none}
+.sm-dialog .sm-tabs{background:var(--field);gap:3px;padding:3px;border-radius:11px}
+.sm-dialog .sm-tabs button{font-size:13px;border:0;min-height:39px}
+.sm-dialog .sm-duo{grid-template-columns:1fr 1fr}
+.sm-dialog .sm-counts{display:flex;align-items:center;justify-content:space-between}
+.sm-dialog button.sm-icon,.sm-dialog button.sm-x{padding:3px;min-width:40px;width:40px;background:transparent;color:var(--ink);border:0;font-size:17px}
+.sm-dialog .sm-counts .sm-icon{min-height:32px;font-size:21px;line-height:1}
+.sm-dialog .sm-counts small{font-size:12px}
+.sm-dialog .sm-body{padding:9px 14px 13px;gap:10px}
+.sm-dialog .sm-stack,.sm-dialog .sm-grid{display:grid;gap:8px;grid-template-columns:minmax(0,1fr)}
+.sm-dialog .sm-stack:empty{display:none}
+.sm-dialog .sm-card,.sm-dialog button.sm-card{position:relative;text-align:left;background:var(--field);color:var(--ink);padding:0;border-radius:12px}
+.sm-dialog .sm-card button.sm-card-open{padding-right:44px;background:transparent;border:0}
+.sm-dialog button.sm-card-open{width:100%;text-align:left;padding:11px 12px;display:grid;gap:5px;grid-template-columns:minmax(0,1fr);font-weight:400;line-height:1.43}
+.sm-dialog button.sm-card-open:hover{background:var(--wash)}
+.sm-dialog .sm-clip{display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:pre-line;overflow-wrap:anywhere}
+.sm-dialog .sm-one{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sm-dialog .sm-card>details>summary{position:absolute;top:3px;right:3px;display:flex;align-items:center;justify-content:center;list-style:none;min-height:40px;min-width:40px;font-size:20px;line-height:1;color:var(--leaf)}
+.sm-dialog .sm-card summary::-webkit-details-marker{display:none}
+.sm-dialog .sm-card>details:not([open]){height:0;margin:-9px 0 0}
+.sm-dialog .sm-actions{display:flex;flex-wrap:wrap;gap:5px;padding:0 9px 8px}
+.sm-dialog .sm-actions button{font-size:13px;padding:6px}
+.sm-dialog .sm-pref h3{display:flex;align-items:center;gap:8px;font-size:15px;margin:0;color:var(--ink);font-weight:620}
+.sm-dialog .sm-pref h3 i{color:var(--leaf)}
+.sm-dialog .sm-pref h3 small{font-size:11.5px;border-radius:6px;padding:2px 6px;background:var(--wash);margin-left:auto;white-space:nowrap}
+.sm-dialog .sm-pref,.sm-dialog .sm-permission{gap:6px}
+.sm-dialog .sm-pref .sm-quantity{display:flex;justify-content:space-between;align-items:center;min-height:39px}
+.sm-dialog .sm-pref .sm-quantity input[type=number]{width:75px;flex-shrink:0;text-align:right;padding:6px 8px;min-height:36px}
+.sm-dialog .sm-pref .sm-quantity select{width:auto;max-width:60%}
+.sm-dialog .sm-pref .sm-check{min-height:39px}
+.sm-dialog .sm-check+.sm-check{border-top:1px solid var(--line);padding-top:5px}
+.sm-dialog .sm-permission{background:var(--wash);padding:5px 10px 10px;border-radius:9px}
+.sm-dialog .sm-range-input{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.sm-dialog details>small,.sm-dialog details>b{display:block}
+.sm-dialog footer{border-top:1px solid var(--line);padding:10px 14px max(10px,env(safe-area-inset-bottom))}
+.sm-dialog footer button{font-size:13px;flex:1;white-space:normal;padding:7px 5px}
+.sm-dialog footer button.sm-primary{flex:1.2}
+.sm-dialog footer button:first-child:nth-last-child(3){flex:1}
+.sm-dialog footer button:only-child{flex:0 1 auto;padding-inline:16px}
+.sm-dialog footer:empty{display:none}
+@media(max-height:520px){
+ .sm-dialog .sm-counts{position:absolute;right:104px;top:10px}
+ .sm-dialog .sm-counts small{display:none}
+ .sm-dialog:has(.sm-counts) header h2{padding-right:44px}
+ .sm-dialog .sm-nav{gap:4px;padding-bottom:4px}
+ .sm-dialog footer,.sm-dialog header{padding-block:3px}
+ .sm-dialog .sm-body{padding-block:5px}
+}
+@media(max-width:365px){
+ .sm-dialog .sm-nav,.sm-dialog .sm-body,.sm-dialog footer{padding-inline:10px}
+ .sm-dialog .sm-tabs button,.sm-dialog footer button{font-size:12px;padding-inline:2px}
+ .sm-dialog .sm-counts small{font-size:11.5px}
+}

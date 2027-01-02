@@ -1,7 +1,33 @@
 import {stamp} from './memory.js'
 
 const sources=['transformers','openai','openrouter','cohere','togetherai','electronhub','ollama','llamacpp','vllm','nomicai','palm','chutes','nanogpt','mistral']
-export function provider(ctx) {
+export function provider(ctx,cfg={},id){
+  const own=cfg.connections?.[id]?.embedding
+  if(!own||own.mode==='inherit') return inherited(ctx)
+  const {mode,threshold}=own
+  const source=mode==='local'?'transformers':mode==='ollama'?'ollama':mode==='api'?own.api:''
+  const invalid=label=>({available:false,label})
+  if(!source||(mode==='api'&&!['openai','openrouter'].includes(source))) return invalid('Неподдерживаемый источник')
+  if(!Number.isFinite(threshold)||threshold<0||threshold>1) return invalid('Порог должен быть от 0 до 1')
+  const body={source}
+  if(source==='ollama'){
+    try{
+      const url=new URL(own.url)
+      if(!['http:','https:'].includes(url.protocol)||url.username||url.password||url.search||url.hash) throw Error()
+      body.apiUrl=url.href.replace(/\/$/,'')
+      body.keep=false
+    }catch{return invalid('Проверьте адрес Ollama без ключей и паролей')}
+  }
+  const local=source==='transformers'
+  if(!local){
+    const model=own.model?.trim()
+    if(!model||model.length>160) return invalid('Укажите модель эмбеддингов')
+    body.model=model
+  }
+  return {body,available:true,key:stamp(body),external:!local,local,threshold,
+    label:local?'Встроенная модель Таверны':source+' · '+body.model}
+}
+function inherited(ctx) {
   const v=ctx.extensionSettings.vectors
   const source=v?.source
   if(!sources.includes(source)) return {label:source||'не выбран',available:false}
@@ -78,10 +104,10 @@ function chunks(pool) {
 }
 const jobs=new Map()
 export function permitted(p,cfg,id){
-  return !!(cfg.vectors&&p.available&&(!p.external||cfg.consents?.[id]===stamp([p.key,id])))
+  return !!(cfg.vectors&&p.available&&(!(p.external||p.local)||cfg.consents?.[id]===stamp([p.key,id])))
 }
 export async function sync(ctx,id,cfg,pool,onProgress=()=>{},rebuild=false,stillAllowed=()=>true) {
-  const source=provider(ctx)
+  const source=provider(ctx,cfg,id)
   if(!permitted(source,cfg,id)) return
   const previous=jobs.get(id)
   const job=(previous?previous.catch(()=>{}):Promise.resolve()).then(async()=>{
@@ -96,7 +122,7 @@ export async function sync(ctx,id,cfg,pool,onProgress=()=>{},rebuild=false,still
     onProgress(progress,items.size)
     while(todo.length){
       if(!stillAllowed()) throw Error('Индексация остановлена.')
-      if(provider(ctx).key!==source.key) throw Error('Источник изменился. Повторите индексацию.')
+      if(provider(ctx,cfg,id).key!==source.key) throw Error('Источник изменился. Повторите индексацию.')
       const batch=todo.splice(0,5).map(({hash,text,index})=>({hash,text,index}))
       await send('insert',{items:batch},90000)
       progress+=batch.length
@@ -107,11 +133,11 @@ export async function sync(ctx,id,cfg,pool,onProgress=()=>{},rebuild=false,still
   try {await job} finally {if(jobs.get(id)===job)jobs.delete(id)}
 }
 export async function queryVectors(ctx,id,cfg,pool,text,probe){
-  const source=provider(ctx)
+  const source=provider(ctx,cfg,id)
   const words='по словам и свойствам',notes=[]
   const skip=reason=>({hits:[],mode:words,notes:[reason]})
   if(!cfg.vectors) return skip('Векторный поиск выключен в StoryMemory.')
-  if(!source.available) return skip('Проверьте источник и адрес в Vector Storage.')
+  if(!source.available) return skip('Проверьте источник эмбеддингов в настройках StoryMemory. '+source.label)
   if(!permitted(source,cfg,id)) return skip('Для этого чата нужно разрешить векторы в настройках StoryMemory.')
   if(!text.trim()||!pool.length) return skip('Нет доступных записей или поисковой фразы.')
   const send=request(ctx,id,source)
